@@ -1,15 +1,20 @@
 #ifndef RELAY_H
 #define RELAY_H
-
 #include <Arduino.h>
-
-// Khởi tạo Relay: cấu hình chân GPIO và mức kích (mặc định ngắt tải ngay lập tức)
 void relay_init(uint8_t pin, uint8_t active_level);
-
-// Đặt trạng thái Relay: true = BẬT, false = TẮT
 void relay_set(bool turn_on);
-
-// Đọc trạng thái hiện tại của Relay
 bool relay_get_state();
-
+#if defined(USE_PUMP_CONFIG)
+bool pump_protection_lock();
+bool pump_protection_reset();
+bool pump_protection_is_locked();
+void pump_protection_update_temperature(float temp, bool valid);
+struct PumpProtectionSnapshot {
+    bool relay_on;
+    bool locked;
+    bool temp_valid;
+    float temp;
+};
+PumpProtectionSnapshot pump_protection_snapshot();
+#endif
 #endif
