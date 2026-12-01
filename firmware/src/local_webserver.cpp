@@ -41,6 +41,11 @@ float aiConfidence = 0.0f;
 bool initialized = false;
 
 constexpr uint32_t SENSOR_FRESH_MS = 3000;
+// T07: The existing Gateway authorizes start/reset using CoreIOT attributes.
+// No such authorization is delivered to this HTTP server in develop 0d7885e.
+// Keep stop requests available; never use local UNLOCKED as Cloud authorization.
+constexpr const char* LOCAL_START_BLOCK_REASON =
+    "Start blocked: shared Cloud protection and command arbitration not integrated";
 
 // Build an individual password on first boot and keep it in ESP32 NVS.
 // Never commit passwords to firmware source or Git.
@@ -94,18 +99,24 @@ void handleStatus() {
     doc["name"] = deviceName;
     doc["uptime_ms"] = millis();
     doc["ble_connected"] = ble_is_connected();
-    doc["relay"] = relay_get_state() ? 1 : 0;
 #if defined(USE_FAN_CONFIG)
+    doc["relay"] = relay_get_state() ? 1 : 0;
     doc["protection_locked"] = fan_protection_is_locked();
     doc["protection_service"] = "LOCAL";
 #elif defined(USE_PUMP_CONFIG)
     const PumpProtectionSnapshot protection = pump_protection_snapshot();
+    // Use one mutex-protected snapshot for PUMP relay and protection status.
+    doc["relay"] = protection.relay_on ? 1 : 0;
     doc["protection_locked"] = protection.locked;
     doc["protection_service"] = "LOCAL";
     doc["protection_temperature_valid"] = protection.temp_valid;
 #endif
     // These cloud/alarm attributes are not transported by the current local
     // Webserver API; expose null so the dashboard displays N/A, not a guess.
+    doc["local_start_enabled"] = false;
+    doc["local_reset_enabled"] = false;
+    doc["local_control_mode"] = "STOP_ONLY";
+    doc["local_control_reason"] = LOCAL_START_BLOCK_REASON;
     doc["cloud_protection_phase"] = nullptr;
     doc["lock_requested"] = nullptr;
     doc["alarm_flag"] = nullptr;
@@ -164,12 +175,27 @@ void handleRelay() {
 #if defined(USE_FAN_CONFIG)
     replyError(403, "FAN relay control is not exposed by T07");
     return;
-#endif
-    relay_set(on);                    // SAME driver as BLE RELAY_ON/OFF.
+#elif defined(USE_PUMP_CONFIG)
+    // T07: ON requires the same Cloud authorization as the existing Gateway.
+    // OFF is allowed even when temperature/Cloud/BLE information is unavailable.
+    if (on) {
+        replyError(409, LOCAL_START_BLOCK_REASON);
+        return;
+    }
+    relay_set(false);                 // SAME driver as BLE RELAY_ON/OFF.
+    const PumpProtectionSnapshot observed = pump_protection_snapshot();
+    const bool matches = !observed.relay_on;
     JsonDocument response;
-    response["success"] = relay_get_state() == on;
-    response["relay"] = relay_get_state() ? 1 : 0;
-    replyJson(200, response);
+    response["success"] = matches;
+    response["relay"] = observed.relay_on ? 1 : 0;
+    response["protection_locked"] = observed.locked;
+    // Observation after the request, not an atomic acknowledgement of this command.
+    response["confirmation"] = "observed_state";
+    if (!matches) response["error"] = "Requested OFF not observed";
+    replyJson(matches ? 200 : 409, response);
+#else
+    replyError(404, "Relay not supported");
+#endif
 }
 
 void handlePwm() {
@@ -196,11 +222,21 @@ void handlePwm() {
         replyError(400, "PWM value out of range 0..255");
         return;
     }
+    // T07: The FAN setter and protection callbacks do not share a mutex yet.
+    // Do not issue positive PWM from HTTP before the shared safety gate exists.
+    if (value > 0) {
+        replyError(409, LOCAL_START_BLOCK_REASON);
+        return;
+    }
     pwmSetter(static_cast<uint8_t>(value));
+    const uint8_t observed = pwmGetter();
+    const bool matches = observed == value;
     JsonDocument response;
-    response["success"] = pwmGetter() == value;
-    response["pwm"] = pwmGetter();
-    replyJson(200, response);
+    response["success"] = matches;
+    response["pwm"] = observed;
+    response["confirmation"] = "observed_state";
+    if (!matches) response["error"] = "Requested PWM 0 not observed";
+    replyJson(matches ? 200 : 409, response);
 }
 
 // Static page hosted entirely on ESP32. No CDN, Internet, or PC gateway needed.
@@ -374,6 +410,7 @@ const colors=['#2864d9','#159b8b','#d99a2b'];
 const history={fan:[],pump:[]};
 const alarms={fan:[],pump:[]};
 let activeDevice=null,lastStatus=null,connected=false,busy=false,pwmDirty=false,refreshing=false;
+let commandEpoch=0,commandMessageUntil=0;
 const fmt=(v,d=1)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(d):'N/A';
 const lockText=s=>typeof s.protection_locked==='boolean'?(s.protection_locked?'LOCKED':'UNLOCKED'):'STATUS N/A';
 const yesNo=v=>typeof v==='boolean'?(v?'YES':'NO'):'N/A';
@@ -392,7 +429,16 @@ function updateProtection(device,s){
   const request=typeof s.lock_requested==='boolean'?(s.lock_requested?'YES':'NO'):'N/A';
   const cloud=typeof s.cloud_protection_phase==='string'?s.cloud_protection_phase:'N/A';
   $(device+'Protection').textContent=lock; $(device+'Protection').closest('.protection').classList.toggle('locked',s.protection_locked===true);
-  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud;
+  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+(s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':'');
+  $(device+'Reset').title=s.local_reset_enabled===false?'Reset requires the existing Gateway protection workflow':'Reset endpoint is not exposed by current firmware';
+}
+function updateFanControls(s){
+  const valid=s.sensor_available===true&&s.sensor_fresh===true&&s.sensor_ok===true;
+  const stopOnly=s.local_start_enabled===false;
+  const slider=$('fanPwmSlider'),apply=$('fanPwmApply');
+  slider.disabled=!connected||busy||!s.pwm_supported||(!stopOnly&&(s.protection_locked!==false||!valid));
+  apply.disabled=slider.disabled||(stopOnly&&Number(slider.value)!==0);
+  apply.title=stopOnly?'HTTP stop only: select PWM 0 and APPLY':'';
 }
 function updateDevice(s){
   const d=s.device,valid=s.sensor_available===true&&s.sensor_fresh===true&&s.sensor_ok===true;
@@ -406,9 +452,8 @@ function updateDevice(s){
     updateProtection('fan',s);
     setBadge('fan',s.sensor_mock?'SIMULATED':locked?'LOCKED':valid?'ONLINE':'STALE',locked?'bad':valid?'ok':'warn');
     $('fanPwmValue').textContent=s.pwm_supported&&Number.isInteger(s.pwm)?s.pwm+' / 255':'N/A / 255';
-    $('fanPwmSlider').disabled=!s.pwm_supported||busy||s.protection_locked!==false||!valid;
-    $('fanPwmApply').disabled=$('fanPwmSlider').disabled;
     if(!pwmDirty&&s.pwm_supported&&Number.isInteger(s.pwm))$('fanPwmSlider').value=s.pwm; if(pwmDirty)$('fanPwmValue').textContent=$('fanPwmSlider').value+' / 255 (edit)';
+    updateFanControls(s);
     $('pumpTemp').textContent='N/A';$('pumpRelay').textContent='N/A';
     $('pumpProtection').textContent='N/A';
     $('pumpProtectionDetails').textContent='This node is not connected to the current ESP32 Webserver';
@@ -422,7 +467,8 @@ function updateDevice(s){
     $('pumpRelay').textContent=s.relay===1?'ON':s.relay===0?'OFF':'N/A';
     updateProtection('pump',s);
     setBadge('pump',s.sensor_mock?'SIMULATED':locked?'LOCKED':valid?'ONLINE':'STALE',locked?'bad':valid?'ok':'warn');
-    $('pumpPower').disabled=busy||(s.relay!==1&&(s.protection_locked!==false||!valid));
+    $('pumpPower').disabled=busy||(s.relay!==1&&(s.local_start_enabled===false||s.protection_locked!==false||!valid));
+    $('pumpPower').title=s.local_start_enabled===false?'HTTP stop only: PUMP ON requires shared protection authorization':'';
     $('pumpPower').textContent=s.relay===1?'ON':'OFF';
     $('pumpPower').className='power-state '+(s.relay===1?'on':'off');
     $('pumpPowerHint').textContent=locked?'Protection locked': 'Relay control';
@@ -437,6 +483,8 @@ function updateDevice(s){
   if(lastStatus&&lastStatus.device===d){
     if(lastStatus.relay!==s.relay)addAlarm(d,'Relay','Info',s.relay===1?'ON':'OFF');
     if(lastStatus.sensor_fresh&&!s.sensor_fresh)addAlarm(d,'Sensor','Warning','STALE');
+    if(lastStatus.sensor_ok!==s.sensor_ok)addAlarm(d,'Sensor',s.sensor_ok?'Info':'Warning',s.sensor_ok?'RECOVERED':'INVALID');
+    if(typeof lastStatus.protection_locked==='boolean'&&typeof s.protection_locked==='boolean'&&lastStatus.protection_locked!==s.protection_locked)addAlarm(d,'Protection',s.protection_locked?'Warning':'Info',lockText(s));
     if(lastStatus.ble_connected!==s.ble_connected)addAlarm(d,'BLE','Info',s.ble_connected?'CONNECTED':'DISCONNECTED');
   }
   lastStatus=s;
@@ -464,26 +512,31 @@ function drawChart(device){
 
 }
 async function post(path,payload,label){
-  if(busy||!connected)return;busy=true;$('fanPwmApply').disabled=true;$('pumpPower').disabled=true;
+  if(busy||!connected)return;
+  const device=activeDevice;
+  busy=true;++commandEpoch;$('fanPwmSlider').disabled=true;$('fanPwmApply').disabled=true;$('pumpPower').disabled=true;
   try{
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const result=await response.json();
     if(!response.ok||result.success!==true)throw new Error(result.error||'Command rejected by device protection');
-    $('message').textContent=label+' confirmed by device';
-    addAlarm(activeDevice,label,'Info','APPLIED'); if(label==='FAN PWM')pwmDirty=false;
-  }catch(e){$('message').textContent=label+' failed: '+e.message;addAlarm(activeDevice,label,'Warning','REJECTED');}
-  finally{busy=false;await refresh();}
+    const observed=result.confirmation==='observed_state';
+    $('message').textContent=label+(observed?' · requested state observed':' confirmed by device');
+    addAlarm(device,label,'Info',observed?'OBSERVED':'APPLIED');
+  }catch(e){$('message').textContent=label+' failed: '+e.message;addAlarm(device,label,'Warning','NOT CONFIRMED');}
+  finally{if(label==='FAN PWM')pwmDirty=false;commandMessageUntil=Date.now()+5000;busy=false;await refresh();}
 }
-$('fanPwmSlider').addEventListener('input',()=>{pwmDirty=true;$('fanPwmValue').textContent=$('fanPwmSlider').value+' / 255 (edit)';});
+$('fanPwmSlider').addEventListener('input',()=>{pwmDirty=true;$('fanPwmValue').textContent=$('fanPwmSlider').value+' / 255 (edit)';if(lastStatus&&lastStatus.device==='fan')updateFanControls(lastStatus);});
 $('fanPwmApply').addEventListener('click',()=>post('/api/pwm',{value:Number($('fanPwmSlider').value)},'FAN PWM'));
-$('pumpPower').addEventListener('click',()=>{if(activeDevice==='pump')post('/api/relay',{on:$('pumpPower').textContent!=='ON'},'PUMP relay');});
+$('pumpPower').addEventListener('click',()=>{if(activeDevice==='pump'&&lastStatus&&lastStatus.device==='pump')post('/api/relay',{on:lastStatus.relay!==1},'PUMP relay');});
 async function refresh(){
-  if(refreshing||busy)return;refreshing=true;
+  if(refreshing||busy)return;refreshing=true;const epoch=commandEpoch;
   try{
     const response=await fetch('/api/status',{cache:'no-store'});if(!response.ok)throw new Error('HTTP '+response.status);
     const s=await response.json();if(s.device!=='fan'&&s.device!=='pump')throw new Error('Unknown device');
-    updateDevice(s);$('message').textContent='Realtime · updated '+new Date().toLocaleTimeString();
+    if(busy||epoch!==commandEpoch)return;
+    updateDevice(s);if(Date.now()>=commandMessageUntil)$('message').textContent='Realtime · updated '+new Date().toLocaleTimeString();
   }catch(e){
+    if(busy||epoch!==commandEpoch)return;
     connected=false;activeDevice=null;
     setBadge('fan','OFFLINE','bad');setBadge('pump','OFFLINE','bad');
     $('connectionState').textContent='ESP32 Webserver disconnected';$('message').textContent=e.message;
