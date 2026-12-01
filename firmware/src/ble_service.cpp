@@ -12,6 +12,7 @@
     bool fan_protection_lock();
     bool fan_protection_reset();
     bool fan_protection_is_locked();
+    void t07_fan_snapshot(uint8_t& pwm, bool& locked);  // T07
 #elif defined(USE_PUMP_CONFIG)
     #include "config_pump.h"
 #endif
@@ -183,6 +184,14 @@ void ble_service_send_telemetry(
     doc["protection_locked"] = pump.locked;
 #endif
 
+#if defined(USE_FAN_CONFIG)
+    // T07: report PWM and lock from the same synchronized snapshot.
+    uint8_t t07Pwm = 0;
+    bool t07Locked = true;
+    t07_fan_snapshot(t07Pwm, t07Locked);
+    doc["pwm"] = t07Pwm;
+    doc["protection_locked"] = t07Locked;
+#endif
     char payload[224];
     if (measureJson(doc) >= sizeof(payload)) {
         Serial.println("[BLE] Telemetry too large");
