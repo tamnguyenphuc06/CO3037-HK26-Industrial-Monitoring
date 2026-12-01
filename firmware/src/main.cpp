@@ -1,8 +1,10 @@
+
 #include <Arduino.h>
 #include "relay.h"
 #include "ble_service.h"
 #include "sensors.h"
 #include "tinyml_interface.h"
+#include "local_webserver.h"  // T07: Local Webserver
 
 #if defined(USE_FAN_CONFIG)
     #include "config_fan.h"
@@ -79,6 +81,11 @@ bool fan_protection_is_locked() {
     return fanProtectionLocked;
 }
 
+// T07: Return actual applied FAN PWM for Webserver feedback.
+static uint8_t fan_get_pwm() {
+    return fanPwmDuty;
+}
+
 static SensorData latestFanData{};
 static bool hasFanData = false;
 
@@ -131,6 +138,22 @@ void setup() {
     tinyml_init();
 #endif
     ble_service_init();
+
+    // T07: Initialize local Webserver for each device.
+#if defined(USE_FAN_CONFIG)
+    local_webserver_begin(
+        DEVICE_NAME,
+        "fan",
+        fan_set_pwm,
+        fan_get_pwm
+    );
+#elif defined(USE_PUMP_CONFIG)
+    local_webserver_begin(
+        DEVICE_NAME,
+        "pump"
+    );
+#endif
+
     lastSampleTime = millis();
     lastTelemetryTime = millis();
     Serial.println("[SYSTEM] Khoi tao hoan tat.");
@@ -151,6 +174,13 @@ void loop() {
         latestFanData = sensors_read_data();
         hasFanData = true;
         tinyml_infer(latestFanData);
+
+        // T07: Update FAN telemetry for local Webserver.
+        local_webserver_update(
+            latestFanData,
+            tinyml_get_state(),
+            tinyml_get_confidence()
+        );
     }
     if (now - lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
         lastTelemetryTime = now;
@@ -170,6 +200,13 @@ void loop() {
         const bool temperature_valid = !latestPumpData.is_mock &&
             !(latestPumpData.status & SENSOR_ERR_DS18B20);
         pump_protection_update_temperature(latestPumpData.temp, temperature_valid);
+
+        // T07: Update PUMP telemetry for local Webserver.
+        local_webserver_update(
+            latestPumpData,
+            -1,
+            0.0f
+        );
     }
     if (now - lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
         lastTelemetryTime = now;
@@ -179,4 +216,7 @@ void loop() {
         }
     }
 #endif
+
+    // T07: Handle incoming local Webserver requests.
+    local_webserver_poll();
 }
