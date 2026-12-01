@@ -79,8 +79,33 @@ def build_pwm_command(duty):
         "value": duty
     }).encode("utf-8")
 
-async def send_command(client, node_info, turn_on):
+def pump_ready(bridge, reset=False):
+    if bridge is None or not bridge.connected.is_set():
+        return False
+    shared = bridge.protection_snapshot("pump")
+    state = node_states.get("pump") or {}
+    if (shared is None or telemetry_status("pump") != "FRESH"
+            or state.get("temp_valid") is not True
+            or shared.get("protection_alarm_active") is not False):
+        return False
+    if reset:
+        return (shared.get("protection_requested") is True
+                and shared.get("protection_phase") == "WAIT_RESET"
+                and state.get("protection_locked") is True
+                and state.get("relay") == 0 and 0 < state["temp"] <= 40)
+    return (shared.get("protection_requested") is False
+            and shared.get("protection_phase") == "NORMAL"
+            and state.get("protection_locked") is False
+            and 0 < state["temp"] < 45)
+
+
+async def send_command(client, node_info, turn_on, bridge=None):
     node_id = node_info["id"]
+    if node_id == "pump" and turn_on and not pump_ready(bridge):
+        print("[PUMP GUARD] ON denied: cloud/temperature/lock state not ready")
+        return False
+    if CONNECTED.get(node_id) is not client or not client.is_connected:
+        return False
     expected = int(turn_on)
     previous = node_states.get(node_id)
     previous_relay = previous.get("relay") if previous else None
@@ -102,7 +127,8 @@ async def send_command(client, node_info, turn_on):
         state = node_states.get(node_id)
         if (message_count[node_id] > baseline and state is not None
                 and state["relay"] == expected
-                and telemetry_status(node_id) == "FRESH"):
+                and telemetry_status(node_id) == "FRESH"
+                and (node_id != "pump" or not turn_on or pump_ready(bridge))):
             print(f"[STATE CONFIRMED] {node_id.upper()} | Relay: {expected} (new telemetry)")
             if previously_fresh and previous_relay != expected:
                 print(f"[STATE CHANGED] {node_id.upper()} | {previous_relay} -> {expected}")
@@ -210,6 +236,56 @@ async def send_fan_protection_command(client, node_info, locked):
     print("[FAN] Protection confirmation timeout")
     return False
 
+async def send_pump_protection_command(client, node_info, locked, bridge=None):
+    if node_info["id"] != "pump" or CONNECTED.get("pump") is not client or not client.is_connected:
+        return False
+    if not locked and not pump_ready(bridge, reset=True):
+        print("[PUMP GUARD] Reset denied")
+        return False
+    cmd = "PUMP_PROTECTION_LOCK" if locked else "PUMP_PROTECTION_RESET"
+    await asyncio.wait_for(client.write_gatt_char(
+        node_info["command_uuid"], json.dumps({"cmd": cmd}).encode(), response=True), ACK_TIMEOUT)
+    baseline = message_count["pump"]
+    deadline = time.monotonic() + ACK_TIMEOUT
+    while time.monotonic() < deadline:
+        if CONNECTED.get("pump") is not client or not client.is_connected:
+            return False
+        state = node_states.get("pump") or {}
+        if (message_count["pump"] > baseline and telemetry_status("pump") == "FRESH"
+                and state.get("protection_locked") is locked and state.get("relay") == 0
+                and (locked or (state.get("temp_valid") is True and 0 < state["temp"] <= 40))):
+            print(f"[PUMP] Protection confirmed: {locked}")
+            return True
+        await asyncio.sleep(0.1)
+    print("[PUMP] Protection confirmation timeout")
+    return False
+
+
+async def pump_reconcile(bridge, config):
+    # Never automatically unlock. Retry a cloud-requested lock after reconnect.
+    while True:
+        await asyncio.sleep(1)
+        shared = bridge.protection_snapshot("pump")
+        client = CONNECTED.get("pump")
+        state = node_states.get("pump") or {}
+        if (shared is None or shared.get("protection_phase") == "RESET_ACK_PENDING_CLOUD"
+                or shared.get("protection_requested") is not True or not client
+                or not client.is_connected or telemetry_status("pump") != "FRESH"
+                or state.get("protection_locked") is not False):
+            continue
+        async with COMMAND_LOCKS["pump"]:
+            shared = bridge.protection_snapshot("pump")
+            state = node_states.get("pump") or {}
+            if (shared and shared.get("protection_requested") is True
+                    and shared.get("protection_phase") != "RESET_ACK_PENDING_CLOUD"
+                    and CONNECTED.get("pump") is client and client.is_connected
+                    and telemetry_status("pump") == "FRESH" and state.get("protection_locked") is False):
+                try:
+                    await send_pump_protection_command(client, config["pump"], True, bridge)
+                except Exception as exc:
+                    print(f"[PUMP RECONCILE] {exc}")
+
+
 async def receive_node(node_id, device, info, bridge=None):
     try:
         print(f"[CONNECTING] {node_id.upper()}")
@@ -273,7 +349,7 @@ async def stale_monitor():
         await asyncio.sleep(0.5)
 
 
-async def command_console(config):
+async def command_console(config, bridge=None):
     print("[COMMANDS] fan on | fan off | pump on | pump off | status | quit")
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
@@ -342,7 +418,7 @@ async def command_console(config):
                 continue
             try:
                 async with COMMAND_LOCKS[node_id]:
-                    await send_command(client, config[node_id], action == "on")
+                    await send_command(client, config[node_id], action == "on", bridge)
             except Exception as exc:
                 print(f"[COMMAND ERROR] {node_id.upper()}: {exc}")
     finally:
@@ -366,6 +442,25 @@ async def main():
 
             if client is None or not client.is_connected:
                 return {"success": False, "error": f"{node_id.upper()} BLE offline"}
+
+            if method in ("setPumpProtection", "resetPumpProtection"):
+                if node_id != "pump" or (method == "setPumpProtection" and value is not True):
+                    return {"success": False, "error": "Invalid PUMP protection request"}
+                locked = method == "setPumpProtection"
+                async with COMMAND_LOCKS["pump"]:
+                    confirmed = await send_pump_protection_command(client, info, locked, bridge)
+                    if confirmed and not locked:
+                        # Hold the command lock while marking pending and queuing ACK.
+                        if not (telemetry_status("pump") == "FRESH"
+                                and (node_states.get("pump") or {}).get("protection_locked") is False
+                                and (node_states.get("pump") or {}).get("relay") == 0
+                                and (node_states.get("pump") or {}).get("temp_valid") is True
+                                and 0 < node_states["pump"]["temp"] <= 40
+                                and bridge.queue_pump_reset_ack()):
+                            await send_pump_protection_command(client, info, True, bridge)
+                            return {"success": False, "error": "Reset ACK not queued; lock requested again"}
+                return {"success": confirmed, "protection_locked": locked if confirmed else None,
+                        "relay": 0 if confirmed else None}
 
             if method in ("setFanProtection", "resetFanProtection"):
                 if node_id != "fan":
@@ -476,7 +571,7 @@ async def main():
 
             if method == "setRelay":
                 async with COMMAND_LOCKS[node_id]:
-                    confirmed = await send_command(client, info, value)
+                    confirmed = await send_command(client, info, value, bridge)
                 if not confirmed:
                     return {"success": False, "error": "Relay state not confirmed"}
                 return {"success": True, "relay": int(value)}
@@ -494,9 +589,12 @@ async def main():
         asyncio.create_task(stale_monitor()),
     ]
 
+    if bridge is not None:
+        tasks.append(asyncio.create_task(pump_reconcile(bridge, config)))
+
     try:
         if "--control" in sys.argv:
-            await command_console(config)
+            await command_console(config, bridge)
         else:
             await asyncio.gather(*tasks)
     finally:

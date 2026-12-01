@@ -60,6 +60,14 @@ class CoreIoTBridge:
         if self.fan_attr_format not in ("legacy", "new"):
             raise ValueError("COREIOT_ATTR_FORMAT must be 'legacy' or 'new'")
         self.fan_snapshot_disabled = False
+        # Independent PUMP state; FAN behavior is preserved.
+        self.pump_shared = {}
+        self.pump_shared_synced = threading.Event()
+        self.pump_shared_lock = threading.RLock()
+        self.pump_request_id = 1000000000
+        self.pump_timer = None
+        self.pump_pending_since = None
+        self.pump_attempts = 0
 
 
         self.client = mqtt.Client(
@@ -83,6 +91,7 @@ class CoreIoTBridge:
 
     def stop(self):
         self._cancel_fan_snapshot_timer()
+        self._clear_pump_state()
         self.client.disconnect()
         self.client.loop_stop()
         self.connected.clear()
@@ -104,6 +113,7 @@ class CoreIoTBridge:
         print("[MQTT CONNECTED] CoreIOT")
         self.connected.set()
         self.fan_connection_generation += 1
+        self._clear_pump_state()
         self._cancel_fan_snapshot_timer()
         with self.fan_shared_lock:
             self.fan_shared_synced.clear()
@@ -142,6 +152,7 @@ class CoreIoTBridge:
         )
         self.fan_snapshot_timer.daemon = True
         self.fan_snapshot_timer.start()
+        self._schedule_pump_snapshot(generation, 4.0)
 
     def _request_fan_attributes(self, generation):
         if not self.connected.is_set() or generation != self.fan_connection_generation:
@@ -174,6 +185,7 @@ class CoreIoTBridge:
         self.connected.clear()
         self._cancel_fan_snapshot_timer()
         self.fan_connection_generation += 1
+        self._clear_pump_state()
         with self.fan_shared_lock:
             self.fan_shared_synced.clear()
             self.fan_shared = {}
@@ -192,12 +204,136 @@ class CoreIoTBridge:
         self.fan_request_timestamp = None
         print(f"[MQTT DISCONNECTED] {reason_code}; automatic retry enabled")
 
+    def _clear_pump_state(self):
+        with self.pump_shared_lock:
+            if self.pump_timer is not None:
+                self.pump_timer.cancel()
+                self.pump_timer = None
+            self.pump_shared = {}
+            self.pump_shared_synced.clear()
+            self.pump_pending_since = None
+            self.pump_attempts = 0
+
+    def _schedule_pump_snapshot(self, generation, delay):
+        with self.pump_shared_lock:
+            if self.pump_timer is not None:
+                self.pump_timer.cancel()
+            self.pump_timer = threading.Timer(delay, self._request_pump_attributes,
+                                              args=(generation,))
+            self.pump_timer.daemon = True
+            self.pump_timer.start()
+
+    def _request_pump_attributes(self, generation):
+        with self.pump_shared_lock:
+            if (not self.connected.is_set() or generation != self.fan_connection_generation
+                    or self.pump_shared_synced.is_set() or self.fan_snapshot_disabled):
+                return
+            if self.pump_attempts >= 3:
+                print("[PUMP GUARD] Snapshot unavailable; ON/RESET blocked")
+                return
+            self.pump_request_id += 1
+            self.pump_attempts += 1
+            payload = {"id": self.pump_request_id, "device": self.device_names["pump"]}
+            if self.fan_attr_format == "legacy":
+                payload.update({"keys": list(FAN_PROTECTION_KEYS), "client": False})
+            else:
+                payload["sharedKeys"] = ",".join(FAN_PROTECTION_KEYS)
+            self._publish(TOPIC_ATTR_REQUEST, payload)
+            self._schedule_pump_snapshot(generation, 8.0)
+
+    def _handle_pump_attributes(self, topic, data):
+        with self.pump_shared_lock:
+            if topic == TOPIC_ATTR_RESPONSE:
+                if data.get("id") != self.pump_request_id:
+                    return
+                attrs = data.get("shared", data.get("values", {}))
+                if not isinstance(attrs, dict) or not self._valid_fan_attributes(attrs):
+                    print("[PUMP GUARD] Invalid/incomplete snapshot")
+                    return
+                self.pump_shared = {k: attrs[k] for k in FAN_PROTECTION_KEYS}
+                self.pump_shared_synced.set()
+                self.pump_pending_since = None
+                print("[PUMP GUARD] SYNCED:", self.pump_shared)
+            else:
+                attrs = data.get("data", {})
+                if not isinstance(attrs, dict):
+                    return
+                updates = {k: v for k, v in attrs.items() if k in FAN_PROTECTION_KEYS}
+                if not updates:
+                    return
+                if not self.pump_shared_synced.is_set():
+                    # Do not trust a partial update as a complete snapshot.
+                    self.pump_request_id += 1
+                    self.pump_attempts = 0
+                    self._schedule_pump_snapshot(self.fan_connection_generation, 1.0)
+                    return
+                updated = {**self.pump_shared, **updates}
+                if not self._valid_fan_attributes(updated):
+                    self.pump_shared_synced.clear()
+                    self.pump_attempts = 0
+                    self._schedule_pump_snapshot(self.fan_connection_generation, 1.0)
+                    return
+                # During reset, allow only explicit NORMAL or a new lock/alarm
+                # to clear pending. Unrelated partial updates cannot enable ON.
+                if self.pump_pending_since is not None:
+                    normal = (updated.get("protection_requested") is False
+                              and updated.get("protection_phase") == "NORMAL"
+                              and updated.get("protection_alarm_active") is False)
+                    if normal or updated.get("protection_alarm_active") is True or updates.get("protection_phase") == "LOCK_REQUESTED":
+                        self.pump_pending_since = None
+                    else:
+                        updated["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
+                self.pump_shared = updated
+                print("[PUMP GUARD] Updated:", self.pump_shared)
+
+    def protection_snapshot(self, node_id):
+        if not self.connected.is_set():
+            return None
+        if node_id == "fan":
+            with self.fan_shared_lock:
+                return self.fan_shared.copy() if self.fan_shared_synced.is_set() else None
+        if node_id != "pump":
+            return None
+        with self.pump_shared_lock:
+            if not self.pump_shared_synced.is_set():
+                return None
+            if self.pump_pending_since is not None and time.monotonic() - self.pump_pending_since >= 15:
+                # Fail closed if the cloud never accepts the reset ACK.
+                self.pump_shared["protection_requested"] = True
+                self.pump_shared["protection_phase"] = "LOCK_REQUESTED"
+                self.pump_pending_since = None
+                print("[PUMP GUARD] Reset ACK timeout; lock reconciliation required")
+            return self.pump_shared.copy()
+
+    def queue_pump_reset_ack(self):
+        with self.pump_shared_lock:
+            if (not self.connected.is_set() or not self.pump_shared_synced.is_set()
+                    or self.pump_shared.get("protection_requested") is not True
+                    or self.pump_shared.get("protection_phase") != "WAIT_RESET"
+                    or self.pump_shared.get("protection_alarm_active") is not False):
+                return False
+            self.pump_shared["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
+            self.pump_pending_since = time.monotonic()
+            queued = self._publish(TOPIC_TELEMETRY, {self.device_names["pump"]: [{
+                "ts": int(time.time() * 1000), "values": {
+                    "pump_reset_ack": True, "protection_locked": False, "relay": 0
+                }}]})
+            if not queued:
+                self.pump_shared["protection_phase"] = "LOCK_REQUESTED"
+                self.pump_pending_since = None
+            return queued
+
     def _on_message(self, _client, _userdata, message):
         
         if message.topic in (TOPIC_ATTRIBUTES, TOPIC_ATTR_RESPONSE):
             try:
                 data = json.loads(message.payload.decode("utf-8"))
-                if not isinstance(data, dict) or data.get("device") != self.device_names["fan"]:
+                if not isinstance(data, dict):
+                    return
+                if data.get("device") == self.device_names["pump"]:
+                    self._handle_pump_attributes(message.topic, data)
+                    return
+                if data.get("device") != self.device_names["fan"]:
                     return
 
                 if message.topic == TOPIC_ATTR_RESPONSE:
@@ -291,6 +427,28 @@ class CoreIoTBridge:
                     })
                     return
           
+            elif method in ("setPumpProtection", "resetPumpProtection"):
+                error = None
+                if node_id != "pump":
+                    error = "Protection method only supported for PUMP"
+                elif method == "setPumpProtection":
+                    if not isinstance(params, dict) or params.get("locked") is not True:
+                        error = "Protection requires locked=true"
+                    params = True
+                else:
+                    if params is not None and params != {}:
+                        error = "Reset requires empty params"
+                    else:
+                        state = self.protection_snapshot("pump") or {}
+                        if not (state.get("protection_requested") is True
+                                and state.get("protection_phase") == "WAIT_RESET"
+                                and state.get("protection_alarm_active") is False):
+                            error = "PUMP not synchronized or not in WAIT_RESET"
+                    params = None
+                if error:
+                    self.publish_rpc_response(node_id, request_id, {"success": False, "error": error})
+                    return
+
             elif method == "setFanProtection":
                 if node_id != "fan":
                     self.publish_rpc_response(node_id, request_id, {
@@ -449,6 +607,11 @@ class CoreIoTBridge:
 
             if type(data.get("protection_locked")) is bool:
                 values["protection_locked"] = data["protection_locked"]
+
+        elif node_id == "pump":
+            for key in ("protection_locked", "temp_valid"):
+                if type(data.get(key)) is bool:
+                    values[key] = data[key]
 
         payload = {self.device_names[node_id]: [{
             "ts": int(time.time() * 1000),
