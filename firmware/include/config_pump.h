@@ -6,15 +6,15 @@
 #define DEVICE_ID           "pump"
 
 // Chân GPIO trên Yolo UNO (Cổng Grove D5-D6 là GPIO 8 và GPIO 9)
-#define PIN_RELAY           8       // Kênh 1 của Module đóng ngắt 2 kênh OhStem (cắm Máy bơm USB)
-#define PIN_PUMP_CH2        9       // Kênh 2 để trống (khóa tắt an toàn khi khởi động)
+#define PIN_RELAY           6       // Kênh 1 của Module đóng ngắt 2 kênh OhStem (cắm Máy bơm USB)
+#define PIN_PUMP_CH2        7       // Kênh 2 để trống (khóa tắt an toàn khi khởi động)
 #define PIN_DS18B20         1       // Giữ cùng chân GPIO 1 như Node Fan để tiện cắm chung DS18B20
-#define PIN_I2C_SDA         11
-#define PIN_I2C_SCL         12
+#define PIN_I2C_SDA         13
+#define PIN_I2C_SCL         14
 
 // Mức kích cho Module đóng ngắt 2 kênh OhStem
-// (Thường module OhStem kích mức HIGH; sẽ kiểm tra lại bằng đèn LED khi có mạch)
-#define RELAY_ACTIVE_LEVEL  LOW
+// LOW = ON, HIGH = OFF
+#define RELAY_ACTIVE_LEVEL  HIGH
 
 // Chu kỳ gửi dữ liệu BLE (miligiây)
 #define TELEMETRY_INTERVAL_MS 1000
