@@ -1,4 +1,7 @@
 #include "relay.h"
+#if defined(USE_PUMP_CONFIG)
+#include "config_pump.h"
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <math.h>
@@ -15,8 +18,8 @@ static void relay_write(bool turn_on) {
 }
 
 #if defined(USE_PUMP_CONFIG)
-static constexpr float TRIP_TEMP_C = 45.0f;
-static constexpr float RESET_TEMP_C = 40.0f;
+static constexpr float TRIP_TEMP_C = PUMP_TRIP_TEMP_C;
+static constexpr float RESET_TEMP_C = PUMP_RESET_TEMP_C;
 static constexpr unsigned long TEMP_MAX_AGE_MS = 1500;
 static bool _protection_locked = true;
 static bool _temp_valid = false;
