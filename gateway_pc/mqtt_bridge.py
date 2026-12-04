@@ -55,6 +55,7 @@ class CoreIoTBridge:
         self.fan_connection_generation = 0
         self.fan_request_timestamp = None
         self.fan_snapshot_attempts = 0
+        self.fan_pending_since = None
         # Newer servers accept "sharedKeys"; older ones need "client": false and "keys".
         self.fan_attr_format = os.getenv("COREIOT_ATTR_FORMAT", "legacy").strip().lower()
         if self.fan_attr_format not in ("legacy", "new"):
@@ -118,6 +119,7 @@ class CoreIoTBridge:
         with self.fan_shared_lock:
             self.fan_shared_synced.clear()
             self.fan_shared = {}
+            self.fan_pending_since = None
 
         client.subscribe(TOPIC_RPC, qos=1)
         client.subscribe(TOPIC_ATTRIBUTES, qos=1)
@@ -189,6 +191,7 @@ class CoreIoTBridge:
         with self.fan_shared_lock:
             self.fan_shared_synced.clear()
             self.fan_shared = {}
+            self.fan_pending_since = None
         # If the server closed the connection right after the attribute
         # request, try the other documented API format ONCE; never loop forever.
         if (self.fan_request_timestamp is not None
@@ -291,7 +294,16 @@ class CoreIoTBridge:
             return None
         if node_id == "fan":
             with self.fan_shared_lock:
-                return self.fan_shared.copy() if self.fan_shared_synced.is_set() else None
+                if not self.fan_shared_synced.is_set():
+                    return None
+                if (self.fan_pending_since is not None
+                        and time.monotonic() - self.fan_pending_since >= 15):
+                    # Keep the cloud state pending/blocked; never re-lock ESP32 on timeout.
+                    self.fan_shared["protection_requested"] = True
+                    self.fan_shared["protection_phase"] = "WAIT_RESET"
+                    self.fan_pending_since = None
+                    print("[FAN GUARD] Reset ACK timeout; retry when device state permits")
+                return self.fan_shared.copy()
         if node_id != "pump":
             return None
         with self.pump_shared_lock:
@@ -304,6 +316,31 @@ class CoreIoTBridge:
                 self.pump_pending_since = None
                 print("[PUMP GUARD] Reset ACK timeout; lock reconciliation required")
             return self.pump_shared.copy()
+
+    def queue_fan_reset_ack(self):
+        """Acknowledge a safe device-side FAN reset to CoreIOT."""
+        with self.fan_shared_lock:
+            if (not self.connected.is_set() or not self.fan_shared_synced.is_set()
+                    or self.fan_shared.get("protection_requested") is not True
+                    or self.fan_shared.get("protection_phase") != "WAIT_RESET"
+                    or self.fan_shared.get("protection_alarm_active") is not False):
+                return False
+            self.fan_shared["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
+            self.fan_pending_since = time.monotonic()
+            queued = self._publish(TOPIC_TELEMETRY, {
+                self.device_names["fan"]: [{
+                    "ts": int(time.time() * 1000),
+                    "values": {
+                        "fan_reset_ack": True,
+                        "protection_locked": False,
+                        "pwm": 0
+                    }
+                }]
+            })
+            if not queued:
+                self.fan_shared["protection_phase"] = "WAIT_RESET"
+                self.fan_pending_since = None
+            return queued
 
     def queue_pump_reset_ack(self):
         with self.pump_shared_lock:
@@ -354,6 +391,7 @@ class CoreIoTBridge:
                     with self.fan_shared_lock:
                         self.fan_shared = {k: attrs[k] for k in FAN_PROTECTION_KEYS}
                         self.fan_shared_synced.set()
+                        self.fan_pending_since = None
                     self.fan_request_timestamp = None
                     print("[FAN GUARD] SYNCED:", self.fan_shared)
                 else:
@@ -373,6 +411,15 @@ class CoreIoTBridge:
                             self.fan_shared_synced.clear()
                             print("[FAN GUARD] Invalid update; RESET BLOCKED")
                             return
+                        if self.fan_pending_since is not None:
+                            normal = (updated.get("protection_requested") is False
+                                      and updated.get("protection_phase") == "NORMAL"
+                                      and updated.get("protection_alarm_active") is False)
+                            if (normal or updated.get("protection_alarm_active") is True
+                                    or updates.get("protection_phase") == "LOCK_REQUESTED"):
+                                self.fan_pending_since = None
+                            else:
+                                updated["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
                         self.fan_shared = updated
                     print("[FAN GUARD] Updated:", self.fan_shared)
             except (ValueError, TypeError, UnicodeDecodeError) as exc:
@@ -546,35 +593,9 @@ class CoreIoTBridge:
         except Exception as exc:
             result = {"success": False, "error": str(exc)}
         
-        if (
-            node_id == "fan"
-            and method == "resetFanProtection"
-            and result.get("success") is True
-            and result.get("protection_locked") is False
-        ):
-            queued = self._publish(TOPIC_TELEMETRY, {
-                self.device_names["fan"]: [{
-                    "ts": int(time.time() * 1000),
-                    "values": {
-                        "fan_reset_ack": True,
-                        "protection_locked": False,
-                        "pwm": 0
-                    }
-                }]
-            })
-
-            if not queued:
-                result = {
-                    "success": False,
-                    "error": "ESP32 reset OK, CoreIOT sync failed"
-                }
-
-        if (node_id == "fan" and method == "resetFanProtection"
-                and result.get("success") is True
-                and result.get("protection_locked") is False):
-            # Await fresh CoreIOT attributes before permitting another reset.
-            with self.fan_shared_lock:
-                self.fan_shared["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
+        # FAN reset ACK is queued by cloud_rpc while holding COMMAND_LOCKS["fan"].
+        # This also prevents the local-Webserver reconcile task from ACKing the
+        # same device transition a second time.
         self.publish_rpc_response(node_id, request_id, result)
 
     def publish_rpc_response(self, node_id, request_id, response):
@@ -607,6 +628,11 @@ class CoreIoTBridge:
 
             if type(data.get("protection_locked")) is bool:
                 values["protection_locked"] = data["protection_locked"]
+
+            # T07: expose authoritative device readiness alongside existing keys.
+            for key in ("mpu_valid", "reset_ready", "local_authority"):
+                if type(data.get(key)) is bool:
+                    values[key] = data[key]
 
         elif node_id == "pump":
             for key in ("protection_locked", "temp_valid"):

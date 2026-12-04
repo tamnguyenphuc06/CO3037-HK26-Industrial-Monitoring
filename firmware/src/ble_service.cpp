@@ -1,5 +1,6 @@
 #include "ble_service.h"
 #include "relay.h"
+#include "local_webserver.h"
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
@@ -13,6 +14,7 @@
     bool fan_protection_reset();
     bool fan_protection_is_locked();
     void t07_fan_snapshot(uint8_t& pwm, bool& locked);  // T07
+    void t07_fan_telemetry_snapshot(uint8_t&, bool&, bool&, bool&);
 #elif defined(USE_PUMP_CONFIG)
     #include "config_pump.h"
 #endif
@@ -94,6 +96,31 @@ class CommandCallbacks: public BLECharacteristicCallbacks {
                 Serial.printf("[BLE] FAN RESET: %s\n",
                               success ? "SUCCESS" : "FAILED");
             }
+#if T07_FAN_WEB_CONTROL
+            else if (strcmp(cmd, "FAN_WEB_POLICY") == 0) {
+                if (!doc["allow_start"].is<bool>() ||
+                    !doc["allow_reset"].is<bool>() ||
+                    !doc["lease_ms"].is<int>()) {
+                    Serial.println("[BLE] FAN_WEB_POLICY rejected: invalid fields");
+                } else {
+                    const bool allowStart = doc["allow_start"].as<bool>();
+                    const bool allowReset = doc["allow_reset"].as<bool>();
+                    const int leaseMs = doc["lease_ms"].as<int>();
+                    if (leaseMs < 1000 || leaseMs > 10000 ||
+                        (allowStart && allowReset)) {
+                        local_webserver_set_fan_cloud_policy(false, false, 0);
+                        Serial.println("[BLE] FAN_WEB_POLICY rejected: invalid policy/lease");
+                    } else {
+                        local_webserver_set_fan_cloud_policy(
+                            allowStart, allowReset, static_cast<uint32_t>(leaseMs));
+                        Serial.printf("[BLE] FAN_WEB_POLICY accepted: START=%s RESET=%s LEASE=%d ms\n",
+                                      allowStart ? "ALLOW" : "DENY",
+                                      allowReset ? "ALLOW" : "DENY",
+                                      leaseMs);
+                    }
+                }
+            }
+#endif
 #endif
         } else {
             if (rxValue == "ON" || rxValue == "1") {
@@ -188,11 +215,19 @@ void ble_service_send_telemetry(
     // T07: report PWM and lock from the same synchronized snapshot.
     uint8_t t07Pwm = 0;
     bool t07Locked = true;
-    t07_fan_snapshot(t07Pwm, t07Locked);
+    bool mpuReady = false, resetReady = false;
+    t07_fan_telemetry_snapshot(t07Pwm, t07Locked, mpuReady, resetReady);
+    doc["mpu_valid"] = mpuReady;
+    doc["reset_ready"] = resetReady;
+    doc["local_authority"] = true;
     doc["pwm"] = t07Pwm;
     doc["protection_locked"] = t07Locked;
 #endif
+#if defined(USE_FAN_CONFIG)
+    char payload[320];
+#else
     char payload[224];
+#endif
     if (measureJson(doc) >= sizeof(payload)) {
         Serial.println("[BLE] Telemetry too large");
         return;

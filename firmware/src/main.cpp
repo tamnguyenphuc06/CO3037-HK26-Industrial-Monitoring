@@ -1,12 +1,14 @@
 
 #include <Arduino.h>
+#include <math.h>
 #include "relay.h"
 #include "ble_service.h"
 #include "sensors.h"
 #include "tinyml_interface.h"
-#include "local_webserver.h"  // T07: Local Webserver
-#include <freertos/FreeRTOS.h>  // T07
-#include <freertos/semphr.h>  // T07
+#include "local_webserver.h"
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #if defined(USE_FAN_CONFIG)
     #include "config_fan.h"
@@ -35,8 +37,6 @@ static unsigned long lastTelemetryTime = 0;
 #if defined(USE_FAN_CONFIG)
 
 // PWM 8-bit: 0-255.
-// 130: thu nghiem fan_low_speed.
-// 255: thu nghiem fan_normal.
 #if FAN_SAMPLE_MODE
 static uint8_t fanPwmDuty = 220;
 static bool fanProtectionLocked = false;
@@ -45,236 +45,533 @@ static uint8_t fanPwmDuty = 0;
 static bool fanProtectionLocked = true;
 #endif
 
-// T07: Serialize PWM, lock, reset and reads across Arduino/BLE tasks.
-// Initialize before exposing any HTTP or BLE commands.
+// T07: Synchronize PWM, lock, reset and reads.
 static SemaphoreHandle_t t07FanMutex = nullptr;
+
 class T07FanGuard {
     bool held;
+
 public:
-    T07FanGuard() : held(t07FanMutex && xSemaphoreTake(t07FanMutex, portMAX_DELAY) == pdTRUE) {}
-    ~T07FanGuard() { if (held) xSemaphoreGive(t07FanMutex); }
-    explicit operator bool() const { return held; }
+    T07FanGuard()
+        : held(t07FanMutex &&
+               xSemaphoreTake(t07FanMutex, portMAX_DELAY) == pdTRUE) {}
+
+    ~T07FanGuard() {
+        if (held) xSemaphoreGive(t07FanMutex);
+    }
+
+    explicit operator bool() const {
+        return held;
+    }
+
     T07FanGuard(const T07FanGuard&) = delete;
     T07FanGuard& operator=(const T07FanGuard&) = delete;
 };
 
+// T07: device-side interlock, shared by HTTP and BLE. No DS18B20 required.
+static bool t07MpuValid = false;
+static bool t07HasSample = false;
+static uint32_t t07SampleAt = 0;
+static uint32_t t07RunAt = 0;
+static uint32_t t07BadAt = 0;
+static bool t07BadActive = false;
+static int t07Ai = -1;
+static float t07Confidence = 0;
+static constexpr uint32_t T07_FRESH_MS = 3000;
+static constexpr uint32_t T07_SPINUP_MS = 4000;
+static constexpr uint32_t T07_BAD_MS = 3000;
+
+static bool t07_sensor_ready_locked() {
+    return t07HasSample && t07MpuValid &&
+           uint32_t(millis() - t07SampleAt) <= T07_FRESH_MS;
+}
+static bool t07_idle_locked() {
+    return t07Ai == 0 && isfinite(t07Confidence) && t07Confidence >= 0.60f;
+}
+bool t07_fan_start_ready() {
+    T07FanGuard guard;
+    return guard && !fanProtectionLocked && t07_sensor_ready_locked();
+}
+bool t07_fan_reset_ready() {
+    T07FanGuard guard;
+    return guard && fanProtectionLocked && fanPwmDuty == 0 &&
+           t07_sensor_ready_locked() && t07_idle_locked();
+}
+static void t07_trip_locked() {
+    fanProtectionLocked = true;
+    if (ledcWrite(PIN_FAN_D3, 0)) fanPwmDuty = 0;
+}
+static void t07_check_locked() {
+    if (fanProtectionLocked) {
+        if (fanPwmDuty != 0) t07_trip_locked();
+        return;
+    }
+    if (!t07_sensor_ready_locked()) { t07_trip_locked(); return; }
+    if (fanPwmDuty == 0) { t07BadActive = false; return; }
+    const uint32_t now = millis();
+    if (uint32_t(now - t07RunAt) < T07_SPINUP_MS) return;
+    // Low speed is a valid operating class; idle/unknown while commanded ON is not.
+    const bool bad = (t07Ai != 1 && t07Ai != 2) ||
+                     !isfinite(t07Confidence) || t07Confidence < 0.60f;
+    if (!bad) { t07BadActive = false; return; }
+    if (!t07BadActive) { t07BadAt = now; t07BadActive = true; }
+    if (uint32_t(now - t07BadAt) >= T07_BAD_MS) t07_trip_locked();
+}
+static void t07_fan_update(const SensorData& data, int ai, float confidence) {
+    T07FanGuard guard;
+    if (!guard) return;
+    t07HasSample = true;
+    t07SampleAt = millis();
+    t07MpuValid = !data.is_mock && !(data.status & SENSOR_ERR_MPU) &&
+                  isfinite(data.ax) && isfinite(data.ay) && isfinite(data.az);
+    t07Ai = ai;
+    t07Confidence = confidence;
+    t07_check_locked();
+}
+static void t07_fan_watchdog(void*) {
+    for (;;) {
+        { T07FanGuard guard; if (guard) t07_check_locked(); }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
 void fan_set_pwm(uint8_t duty) {
     T07FanGuard t07Guard;
     if (!t07Guard) return;
-    if (fanProtectionLocked && duty > 0) {
+
+    if (duty > 0 && (fanProtectionLocked || !t07_sensor_ready_locked())) {
         Serial.println("[FAN] PWM rejected: Protection LOCKED");
         return;
     }
+
     if (ledcWrite(PIN_FAN_D3, duty)) {
+        if (fanPwmDuty == 0 && duty > 0) { t07RunAt = millis(); t07BadActive = false; }
         fanPwmDuty = duty;
-        Serial.printf("[FAN] PWM updated: %u/255\n", (unsigned)fanPwmDuty);
+        Serial.printf("[FAN] PWM updated: %u/255\n",
+                      (unsigned)fanPwmDuty);
     } else {
         Serial.println("[FAN] Failed to update PWM");
     }
 }
 
 bool fan_protection_lock() {
-    T07FanGuard t07Guard;  // T07
+    T07FanGuard t07Guard;
     if (!t07Guard) return false;
+
     fanProtectionLocked = true;
+
     if (!ledcWrite(PIN_FAN_D3, 0)) {
         Serial.println("[FAN] LOCK FAILED");
         return false;
     }
+
     fanPwmDuty = 0;
     Serial.println("[FAN] PROTECTION LOCKED");
     return true;
 }
 
 bool fan_protection_reset() {
-    T07FanGuard t07Guard;  // T07
+    T07FanGuard t07Guard;
     if (!t07Guard) return false;
-    if (!fanProtectionLocked) {
+
+    if (!fanProtectionLocked || fanPwmDuty != 0 ||
+        !t07_sensor_ready_locked() || !t07_idle_locked()) {
         Serial.println("[FAN] Already unlocked");
         return false;
     }
+
     if (!ledcWrite(PIN_FAN_D3, 0)) {
         Serial.println("[FAN] RESET FAILED");
         return false;
     }
+
     fanPwmDuty = 0;
     fanProtectionLocked = false;
+
     Serial.println("[FAN] PROTECTION UNLOCKED");
     return true;
 }
 
 bool fan_protection_is_locked() {
-    T07FanGuard t07Guard;  // T07
+    T07FanGuard t07Guard;
     if (!t07Guard) return true;
+
     return fanProtectionLocked;
 }
 
-// T07: Return actual applied FAN PWM for Webserver feedback.
 static uint8_t fan_get_pwm() {
-    T07FanGuard t07Guard;  // T07
+    T07FanGuard t07Guard;
     if (!t07Guard) return 0;
+
     return fanPwmDuty;
 }
 
-// T07: atomic pair for BLE and HTTP status; no extra actuator writes.
 void t07_fan_snapshot(uint8_t& pwm, bool& locked) {
     T07FanGuard t07Guard;
-    if (!t07Guard) { pwm = 0; locked = true; return; }
+
+    if (!t07Guard) {
+        pwm = 0;
+        locked = true;
+        return;
+    }
+
     pwm = fanPwmDuty;
     locked = fanProtectionLocked;
+}
+
+// T07: BLE reports actual interlock readiness, not cloud authorization.
+void t07_fan_telemetry_snapshot(uint8_t& pwm, bool& locked, bool& mpuReady,
+                                bool& resetReady) {
+    T07FanGuard guard;
+    pwm = 0; locked = true; mpuReady = false; resetReady = false;
+    if (!guard) return;
+    pwm = fanPwmDuty;
+    locked = fanProtectionLocked;
+    mpuReady = t07_sensor_ready_locked();
+    resetReady = locked && pwm == 0 && mpuReady && t07_idle_locked();
 }
 
 static SensorData latestFanData{};
 static bool hasFanData = false;
 
 #elif defined(USE_PUMP_CONFIG)
-// Poll sensor driver every 200 ms; DS18B20 still converts at its own rate.
+
 static constexpr unsigned long PUMP_SAMPLE_INTERVAL_MS = 200;
+
 static SensorData latestPumpData{};
 static bool hasPumpData = false;
+
 #endif
+
+
+// =====================================================
+// SETUP
+// =====================================================
 
 void setup() {
+
 #if defined(USE_PUMP_CONFIG)
-    // Set outputs inactive before startup logging/delays.
+
+    // Set pump outputs inactive before startup.
     relay_init(PIN_RELAY, RELAY_ACTIVE_LEVEL);
-    const uint8_t ch2_inactive = (RELAY_ACTIVE_LEVEL == HIGH) ? LOW : HIGH;
-    digitalWrite(PIN_PUMP_CH2, ch2_inactive);
+
+    const uint8_t ch2_inactive =
+        (RELAY_ACTIVE_LEVEL == HIGH) ? LOW : HIGH;
+
     pinMode(PIN_PUMP_CH2, OUTPUT);
     digitalWrite(PIN_PUMP_CH2, ch2_inactive);
+
 #endif
-    Serial.begin(115200);
+
+
+// Start USB CDC Serial.
+
+Serial.begin(115200);
+
+#if defined(USE_PUMP_CONFIG)
+
+    // Wait for ESP32-S3 USB CDC Serial to connect.
+    const uint32_t serialWaitStart = millis();
+
+    while (!Serial &&
+           (millis() - serialWaitStart < 10000)) {
+        delay(10);
+    }
+
+    delay(300);
+
+    Serial.println();
+    Serial.println("[BOOT] ESP32-S3 PUMP STARTING");
+    Serial.println("[BOOT] USB CDC Serial initialized");
+
+#else
+
     delay(1500);
 
+    Serial.println();
+    Serial.println("[BOOT] ESP32-S3 FAN STARTING");
+
+#endif
+
+
+
 #if defined(USE_FAN_CONFIG)
+
     relay_init(PIN_RELAY, RELAY_ACTIVE_LEVEL);
+
     pinMode(PIN_FAN_D4, OUTPUT);
     digitalWrite(PIN_FAN_D4, LOW);
+
     pinMode(PIN_FAN_D3, OUTPUT);
     digitalWrite(PIN_FAN_D3, LOW);
-    // T07: Keep outputs inactive if synchronization cannot be initialized.
+
     t07FanMutex = xSemaphoreCreateMutex();
+
     if (!t07FanMutex) {
         Serial.println("[T07] FAN mutex unavailable; refusing startup");
         for (;;) delay(1000);
     }
+
     bool pwmReady = ledcAttach(PIN_FAN_D3, 1000, 8);
+
     if (pwmReady) {
         ledcWrite(PIN_FAN_D3, fanPwmDuty);
-        Serial.printf("[FAN] PWM = %u/255\n", (unsigned)fanPwmDuty);
+
+        Serial.printf("[FAN] PWM = %u/255\n",
+                      (unsigned)fanPwmDuty);
     } else {
         digitalWrite(PIN_FAN_D3, LOW);
         Serial.println("[FAN] Loi khoi tao PWM!");
     }
+
 #endif
 
+
 #if defined(USE_FAN_CONFIG) && FAN_SAMPLE_MODE
+
     Serial.println("[FAN] SAMPLE MODE");
-    sensors_init(PIN_DS18B20, PIN_I2C_SDA, PIN_I2C_SCL, SIMULATE_DATA);
+
+    sensors_init(
+        PIN_DS18B20,
+        PIN_I2C_SDA,
+        PIN_I2C_SCL,
+        SIMULATE_DATA
+    );
+
     lastSampleTime = millis();
     return;
+
 #else
+
     Serial.println("\n================================");
     Serial.printf("DEVICE: %s\n", DEVICE_NAME);
     Serial.println("================================");
-    sensors_init(PIN_DS18B20, PIN_I2C_SDA, PIN_I2C_SCL, SIMULATE_DATA);
+
+    // Initialize sensors.
+    sensors_init(
+        PIN_DS18B20,
+        PIN_I2C_SDA,
+        PIN_I2C_SCL,
+        SIMULATE_DATA
+    );
+
 #if defined(USE_FAN_CONFIG)
+
     tinyml_init();
-#endif
-    // T07: explicit standalone authority is mutually exclusive with BLE commands.
-#if T07_LOCAL_CONTROL_ACTIVE
-    local_webserver_enable_standalone();
-    Serial.println("[T07] Local-only authority; BLE not started");
-#else
-    ble_service_init();
+    if (xTaskCreate(t07_fan_watchdog, "t07-fan-guard", 3072, nullptr, 2, nullptr) != pdPASS) {
+        Serial.println("[T07] watchdog unavailable; refusing startup");
+        for (;;) delay(1000);
+    }
+
 #endif
 
-    // T07: Initialize local Webserver for each device.
+#if defined(USE_PUMP_CONFIG) && T07_PUMP_WEB_CONTROL
+    // Enable authenticated local PUMP controls without disabling BLE/CoreIOT.
+    local_webserver_enable_pump_web_control();
+#endif
+
+#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
+    // Enable authenticated local FAN controls; BLE/CoreIOT remains active.
+    // START/RESET are gated by the ESP32 MPU/TinyML interlock.
+    local_webserver_enable_fan_web_control();
+#endif
+
+    // Standalone mode remains exclusive; shared Webserver modes keep BLE.
+#if T07_LOCAL_CONTROL_ACTIVE
+
+    local_webserver_enable_standalone();
+
+    Serial.println("[T07] Local-only authority; BLE not started");
+
+#else
+
+    ble_service_init();
+
+#endif
+
+    // Initialize local Webserver.
 #if defined(USE_FAN_CONFIG)
+
     local_webserver_begin(
         DEVICE_NAME,
         "fan",
         fan_set_pwm,
         fan_get_pwm
     );
+
 #elif defined(USE_PUMP_CONFIG)
+
     local_webserver_begin(
         DEVICE_NAME,
         "pump"
     );
+
 #endif
 
     lastSampleTime = millis();
     lastTelemetryTime = millis();
+
     Serial.println("[SYSTEM] Khoi tao hoan tat.");
+
 #endif
 }
 
+
+// =====================================================
+// LOOP
+// =====================================================
+
 void loop() {
+
 #if defined(USE_FAN_CONFIG) && FAN_SAMPLE_MODE
+
     const unsigned long now = millis();
+
     if (now - lastSampleTime >= SAMPLE_INTERVAL_MS) {
         lastSampleTime = now;
         streamVibrationSampleSerial();
     }
+
 #elif defined(USE_FAN_CONFIG)
+
     const unsigned long now = millis();
+
     if (now - lastSampleTime >= SAMPLE_INTERVAL_MS) {
+
         lastSampleTime = now;
+
         latestFanData = sensors_read_data();
         hasFanData = true;
-        tinyml_infer(latestFanData);
 
-        // T07: Update FAN telemetry for local Webserver.
+        tinyml_infer(latestFanData);
+        t07_fan_update(latestFanData, tinyml_get_state(), tinyml_get_confidence());
+
+        // Update FAN Webserver.
         local_webserver_update(
             latestFanData,
             tinyml_get_state(),
             tinyml_get_confidence()
         );
     }
+
     if (now - lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
+
         lastTelemetryTime = now;
+
         if (hasFanData) {
+
             int ai_state = tinyml_get_state();
-            const uint8_t fanPwmDuty = fan_get_pwm();  // T07: synchronized read
+
+            const uint8_t currentFanPwm = fan_get_pwm();
+
 #if !T07_LOCAL_CONTROL_ACTIVE
-            ble_service_send_telemetry(latestFanData.temp, latestFanData.ax,
-                latestFanData.ay, latestFanData.az, ai_state, fanPwmDuty);
+
+            ble_service_send_telemetry(
+                latestFanData.temp,
+                latestFanData.ax,
+                latestFanData.ay,
+                latestFanData.az,
+                ai_state,
+                currentFanPwm
+            );
+
 #else
+
             (void)ai_state;
-            (void)fanPwmDuty;
+            (void)currentFanPwm;
+
 #endif
         }
     }
+
 #elif defined(USE_PUMP_CONFIG)
+
     const unsigned long now = millis();
+
     if (now - lastSampleTime >= PUMP_SAMPLE_INTERVAL_MS) {
+
         lastSampleTime = now;
+
         latestPumpData = sensors_read_data();
         hasPumpData = true;
-        // A failed MPU does not by itself invalidate the temperature reading.
-        const bool temperature_valid = !latestPumpData.is_mock &&
-            !(latestPumpData.status & SENSOR_ERR_DS18B20);
-        pump_protection_update_temperature(latestPumpData.temp, temperature_valid);
 
-        // T07: Update PUMP telemetry for local Webserver.
+        // A failed MPU does not invalidate DS18B20 temperature.
+        const bool temperature_valid =
+            !latestPumpData.is_mock &&
+            !(latestPumpData.status & SENSOR_ERR_DS18B20);
+
+        pump_protection_update_temperature(
+            latestPumpData.temp,
+            temperature_valid
+        );
+
+        // Update PUMP Webserver.
         local_webserver_update(
             latestPumpData,
             -1,
             0.0f
         );
     }
+
     if (now - lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
+
         lastTelemetryTime = now;
+
         if (hasPumpData) {
+
 #if !T07_LOCAL_CONTROL_ACTIVE
-            ble_service_send_telemetry(latestPumpData.temp, latestPumpData.ax,
-                latestPumpData.ay, latestPumpData.az, -1);
+
+            ble_service_send_telemetry(
+                latestPumpData.temp,
+                latestPumpData.ax,
+                latestPumpData.ay,
+                latestPumpData.az,
+                -1
+            );
+
 #endif
         }
     }
+
 #endif
 
-    // T07: Handle incoming local Webserver requests.
+    // Handle incoming Webserver requests.
     local_webserver_poll();
+
+
+    // =================================================
+    // T07: PUMP PERIODIC STATUS
+    // Show useful live state instead of a generic loop heartbeat.
+    // This is read-only diagnostics; relay/protection logic is unchanged.
+    // =================================================
+
+#if defined(USE_PUMP_CONFIG)
+
+    static unsigned long lastPumpStatusLogTime = 0;
+    const unsigned long statusLogNow = millis();
+
+    if (statusLogNow - lastPumpStatusLogTime >= 1000) {
+        lastPumpStatusLogTime = statusLogNow;
+
+        // Snapshot reads relay/protection values atomically under relay mutex.
+        const PumpProtectionSnapshot pumpStatus = pump_protection_snapshot();
+
+        if (pumpStatus.temp_valid) {
+            Serial.printf(
+                "[PUMP] Temp: %.1f C | Relay: %u | AI: -1 | Locked: %s | Temp valid: True\n",
+                (double)pumpStatus.temp,
+                pumpStatus.relay_on ? 1U : 0U,
+                pumpStatus.locked ? "True" : "False"
+            );
+        } else {
+            Serial.printf(
+                "[PUMP] Temp: INVALID | Relay: %u | AI: -1 | Locked: %s | Temp valid: False\n",
+                pumpStatus.relay_on ? 1U : 0U,
+                pumpStatus.locked ? "True" : "False"
+            );
+        }
+    }
+
+#endif
+
 }
