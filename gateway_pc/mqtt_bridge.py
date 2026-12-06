@@ -538,7 +538,8 @@ class CoreIoTBridge:
             print(f"[MQTT RPC TASK ERROR] {exc}")
 
  
-    async def _handle_rpc(self, node_id, request_id, value, method="setRelay"):
+    async def execute_rpc(self, node_id, value, method="setRelay"):
+        """Shared cloud/local RPC execution including original Reset ACK."""
         try:
             result = await self.rpc_handler(node_id, value, method=method)
             if not isinstance(result, dict):
@@ -575,6 +576,10 @@ class CoreIoTBridge:
             # Await fresh CoreIOT attributes before permitting another reset.
             with self.fan_shared_lock:
                 self.fan_shared["protection_phase"] = "RESET_ACK_PENDING_CLOUD"
+        return result
+
+    async def _handle_rpc(self, node_id, request_id, value, method="setRelay"):
+        result = await self.execute_rpc(node_id, value, method=method)
         self.publish_rpc_response(node_id, request_id, result)
 
     def publish_rpc_response(self, node_id, request_id, response):

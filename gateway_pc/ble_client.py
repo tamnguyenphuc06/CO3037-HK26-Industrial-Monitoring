@@ -286,7 +286,7 @@ async def pump_reconcile(bridge, config):
                     print(f"[PUMP RECONCILE] {exc}")
 
 
-async def receive_node(node_id, device, info, bridge=None):
+async def receive_node(node_id, device, info, bridge=None, web_control=None):
     try:
         print(f"[CONNECTING] {node_id.upper()}")
         async with BleakClient(device, timeout=20.0) as client:
@@ -304,6 +304,13 @@ async def receive_node(node_id, device, info, bridge=None):
             print(f"[CONNECTED] {node_id.upper()} + NOTIFY")
             if bridge is not None:
                 bridge.publish_ble_status(node_id, True)
+            if web_control is not None:
+                from t07_web_control import WEB_UUID
+                if client.services.get_characteristic(WEB_UUID) is not None:
+                    print(f"[T07] {node_id.upper()} BLE mailbox ready")
+                    await web_control.session(node_id, client)
+                else:
+                    print(f"[T07] {node_id.upper()} firmware has no optional Webserver mailbox")
             while client.is_connected:
                 await asyncio.sleep(0.5)
             print(f"[DISCONNECTED] {node_id.upper()}")
@@ -318,7 +325,7 @@ async def receive_node(node_id, device, info, bridge=None):
             bridge.publish_ble_status(node_id, False)
 
 
-async def connection_manager(config, bridge=None):
+async def connection_manager(config, bridge=None, web_control=None):
     tasks = {}
     try:
         while True:
@@ -332,7 +339,7 @@ async def connection_manager(config, bridge=None):
                 try:
                     found = await scan_ble_nodes(missing, SCAN_TIMEOUT)
                     for node, device in found.items():
-                        tasks[node] = asyncio.create_task(receive_node(node, device, config[node], bridge))
+                        tasks[node] = asyncio.create_task(receive_node(node, device, config[node], bridge, web_control))
                 except Exception as exc:
                     print(f"[SCAN ERROR] {exc}; will retry")
             await asyncio.sleep(RETRY_DELAY if missing else 0.5)
@@ -584,8 +591,15 @@ async def main():
         )
         bridge.start()
 
+    web_control = None
+    if "--web-control" in sys.argv:
+        if bridge is None:
+            raise ValueError("--web-control requires --mqtt")
+        from t07_web_control import WebControl
+        web_control = WebControl(bridge, COMMAND_LOCKS, pump_ready, node_states, telemetry_status)
+        print("[T07] Same-origin ESP32 Webserver control via BLE (no browser token)")
     tasks = [
-        asyncio.create_task(connection_manager(config, bridge)),
+        asyncio.create_task(connection_manager(config, bridge, web_control)),
         asyncio.create_task(stale_monitor()),
     ]
 

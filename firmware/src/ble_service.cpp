@@ -5,6 +5,8 @@
 #include <BLEUtils.h>
 #include <ArduinoJson.h>
 #include <cstring>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
 
 #if defined(USE_FAN_CONFIG)
     #include "config_fan.h"
@@ -22,6 +24,69 @@ static BLECharacteristic* pTelemetryChar = nullptr;
 static BLECharacteristic* pCommandChar = nullptr;
 static bool oldDeviceConnected = false;
 
+// Separate optional channel: existing command/telemetry UUIDs and payload stay intact.
+static constexpr const char* T07_WEB_UUID = "c7170700-2a84-4bc9-9c5f-11a5e0700700";
+static T07Mailbox webMailbox;
+static portMUX_TYPE webMux = portMUX_INITIALIZER_UNLOCKED;
+
+T07Policy ble_t07_policy() {
+    const uint32_t now=millis();
+    portENTER_CRITICAL(&webMux);
+    T07Policy p=webMailbox.snapshot(now);
+    portEXIT_CRITICAL(&webMux);
+    return p;
+}
+uint32_t ble_t07_submit(uint8_t action, uint8_t value) {
+    if (!ble_is_connected()) return 0;
+    const uint32_t now=millis();
+    portENTER_CRITICAL(&webMux);
+    uint32_t id=webMailbox.submit(action,value,now);
+    portEXIT_CRITICAL(&webMux);
+    return id;
+}
+uint8_t ble_t07_result(uint32_t id) {
+    const uint32_t now=millis();
+    portENTER_CRITICAL(&webMux);
+    uint8_t result=webMailbox.result(id,now);
+    portEXIT_CRITICAL(&webMux);
+    return result;
+}
+void ble_t07_cancel_queued() {
+    portENTER_CRITICAL(&webMux);
+    webMailbox.cancelQueued();
+    portEXIT_CRITICAL(&webMux);
+}
+static void clearWebMailbox() {
+    portENTER_CRITICAL(&webMux);
+    webMailbox.clear();
+    portEXIT_CRITICAL(&webMux);
+}
+class T07WebCallbacks: public BLECharacteristicCallbacks {
+    void onRead(BLECharacteristic* c) override {
+        const uint32_t now=millis();
+        portENTER_CRITICAL(&webMux);
+        T07Request req=webMailbox.read(now);
+        portEXIT_CRITICAL(&webMux);
+        // Fixed-size v1 frame fits even the minimum BLE ATT MTU (23).
+        uint8_t payload[7]={1,0,0,0,0,req.action,req.value};
+        t07_put_u32(payload+1,req.id);
+        c->setValue(payload,sizeof(payload));
+    }
+    void onWrite(BLECharacteristic* c) override {
+        auto raw=c->getValue();
+        if(raw.length()!=8) return;
+        T07Policy p;
+        uint32_t ack=0;
+        bool ok=false;
+        if(!t07_decode_policy(reinterpret_cast<const uint8_t*>(raw.c_str()),raw.length(),p,ack,ok)) return;
+        const uint32_t now=millis();
+        portENTER_CRITICAL(&webMux);
+        webMailbox.update(p,now);
+        if(ack) webMailbox.ack(ack,ok,now);
+        portEXIT_CRITICAL(&webMux);
+    }
+};
+
 // Dung chung cho lenh JSON va lenh chuoi tho; relay.cpp kiem tra Protection.
 static void handle_relay_command(bool turn_on) {
     relay_set(turn_on);
@@ -34,10 +99,12 @@ static void handle_relay_command(bool turn_on) {
 // Callback quản lý kết nối
 class ServerCallbacks: public BLEServerCallbacks {
     void onConnect(BLEServer* pServer) override {
+        clearWebMailbox();
         Serial.println("\n[BLE] >>> Client da KET NOI thanh cong! <<<");
     }
 
     void onDisconnect(BLEServer* pServer) override {
+        clearWebMailbox();
         Serial.println("\n[BLE] >>> Client da NGAT KET NOI! Dang quang ba lai... <<<");
         pServer->startAdvertising();
     }
@@ -127,6 +194,9 @@ void ble_service_init() {
     );
     pCommandChar->setCallbacks(new CommandCallbacks());
 
+    BLECharacteristic* webChar=pService->createCharacteristic(
+        T07_WEB_UUID, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+    webChar->setCallbacks(new T07WebCallbacks());
     pService->start();
 
     BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();

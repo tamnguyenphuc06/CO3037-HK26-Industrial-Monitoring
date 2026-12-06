@@ -53,7 +53,7 @@ constexpr uint32_t SENSOR_FRESH_MS = 3000;
 // Shared/CoreIOT mode has no local authorization for starting or resetting.
 // Standalone mode is an explicit firmware configuration, with BLE not started.
 constexpr const char* LOCAL_START_BLOCK_REASON =
-    "HTTP start/reset disabled in shared mode: local authority is not configured";
+    "Gateway authorization unavailable; START/RESET blocked";
 #if T07_LOCAL_CONTROL_ACTIVE && defined(USE_FAN_CONFIG)
 static_assert(T07_FAN_RESET_TEMP_C < T07_FAN_TRIP_TEMP_C,
               "FAN reset temperature must be lower than trip temperature");
@@ -89,7 +89,18 @@ void enforceFanLocalProtection() {
 #endif
 
 bool localStartReady() {
-    if (!standaloneAuthority || !realFreshData()) return false;
+    if (!standaloneAuthority) {
+        if (!ble_t07_policy().start) return false;
+#if defined(USE_FAN_CONFIG)
+        return pwmSetter && pwmGetter && !fan_protection_is_locked();
+#elif defined(USE_PUMP_CONFIG)
+        const PumpProtectionSnapshot p=pump_protection_snapshot();
+        return p.temp_valid && !p.locked;
+#else
+        return false;
+#endif
+    }
+    if (!realFreshData()) return false;
 #if defined(USE_FAN_CONFIG)
     return pwmSetter && pwmGetter && fanLocalSafe() && !fan_protection_is_locked();
 #elif defined(USE_PUMP_CONFIG)
@@ -101,7 +112,20 @@ bool localStartReady() {
 }
 
 bool localResetReady() {
-    if (!standaloneAuthority || !realFreshData()) return false;
+    if (!standaloneAuthority) {
+        if (!ble_t07_policy().reset) return false;
+#if defined(USE_FAN_CONFIG)
+        uint8_t pwm=0; bool locked=true;
+        t07_fan_snapshot(pwm,locked);
+        return locked && pwm==0;
+#elif defined(USE_PUMP_CONFIG)
+        const PumpProtectionSnapshot p=pump_protection_snapshot();
+        return p.locked && !p.relay_on && p.temp_valid && p.temp<=40.0f;
+#else
+        return false;
+#endif
+    }
+    if (!realFreshData()) return false;
 #if defined(USE_FAN_CONFIG) && T07_LOCAL_CONTROL_ACTIVE
     uint8_t pwm = 0;
     bool locked = true;
@@ -206,6 +230,31 @@ void replyError(int code, const char* error) {
     replyJson(code, doc);
 }
 
+// Shared-mode HTTP accepts a request, not an actuator acknowledgement.
+void queueWebCommand(uint8_t action,uint8_t value) {
+    const uint32_t id=ble_t07_submit(action,value);
+    if (!id) { replyError(409,"Gateway permission unavailable or command pending"); return; }
+    JsonDocument doc;
+    doc["queued"]=true;doc["id"]=id;
+    replyJson(202,doc);
+}
+void handleWebResult() {
+    if (!authenticate()) return;
+    const String raw=server.arg("id");
+    if(!raw.length() || raw.length()>10) {replyError(400,"Invalid request id");return;}
+    uint64_t parsed=0;
+    for(unsigned int i=0;i<raw.length();++i) {
+        if(raw[i]<'0'||raw[i]>'9') {replyError(400,"Invalid request id");return;}
+        parsed=parsed*10+(raw[i]-'0');
+    }
+    if(!parsed || parsed>0xffffffffULL) {replyError(400,"Invalid request id");return;}
+    const uint8_t state=ble_t07_result(static_cast<uint32_t>(parsed));
+    JsonDocument doc;
+    doc["pending"]=state==1;doc["success"]=state==2;
+    if(state!=1 && state!=2) doc["error"]="Outcome not confirmed; inspect device state before retry";
+    replyJson(200,doc);
+}
+
 void handleStatus() {
     if (!authenticate()) return;
     JsonDocument doc;
@@ -225,18 +274,18 @@ void handleStatus() {
     doc["protection_service"] = "LOCAL";
     doc["protection_temperature_valid"] = protection.temp_valid;
 #endif
-    // These cloud/alarm attributes are not transported by the current local
-    // Webserver API; expose null so the dashboard displays N/A, not a guess.
+    // Cloud attributes are advisory, forwarded through the optional BLE mailbox.
     doc["local_start_enabled"] = localStartReady();
     doc["local_reset_enabled"] = localResetReady();
-    doc["local_control_mode"] = standaloneAuthority ? "LOCAL_ONLY" : "STOP_ONLY";
+    const T07Policy webPolicy=ble_t07_policy();
+    doc["local_control_mode"] = standaloneAuthority ? "LOCAL_ONLY" : webPolicy.known ? "GATEWAY" : "STOP_ONLY";
     doc["local_control_reason"] = standaloneAuthority
         ? "Local authority; live sensor and device protection required"
-        : LOCAL_START_BLOCK_REASON;
+        : webPolicy.known ? "Gateway authorization via BLE" : LOCAL_START_BLOCK_REASON;
     // T07: report why controls are unavailable without changing authorization.
     if (!standaloneAuthority) {
-        doc["local_start_reason"] = LOCAL_START_BLOCK_REASON;
-        doc["local_reset_reason"] = LOCAL_START_BLOCK_REASON;
+        doc["local_start_reason"] = webPolicy.known ? "Gateway protection/telemetry guard" : LOCAL_START_BLOCK_REASON;
+        doc["local_reset_reason"] = webPolicy.known ? "Gateway WAIT_RESET guard" : LOCAL_START_BLOCK_REASON;
     } else if (!realFreshData()) {
         doc["local_start_reason"] = "Waiting for fresh real sensor data";
         doc["local_reset_reason"] = "Waiting for fresh real sensor data";
@@ -252,6 +301,12 @@ void handleStatus() {
     doc["cloud_protection_phase"] = nullptr;
     doc["lock_requested"] = nullptr;
     doc["alarm_flag"] = nullptr;
+    if(!standaloneAuthority && webPolicy.known) {
+        static const char* phases[]={"UNKNOWN","NORMAL","WAIT_RESET","LOCK_REQUESTED","RESET_ACK_PENDING_CLOUD"};
+        doc["cloud_protection_phase"]=phases[webPolicy.phase<=4?webPolicy.phase:0];
+        doc["lock_requested"]=webPolicy.requested;
+        doc["alarm_flag"]=webPolicy.alarm;
+    }
     doc["pwm_supported"] = pwmSetter != nullptr && pwmGetter != nullptr;
     if (pwmGetter) doc["pwm"] = pwmGetter();
     else doc["pwm"] = nullptr;
@@ -323,6 +378,8 @@ void handleRelay() {
         replyError(409, standaloneAuthority ? "PUMP locked or temperature unavailable" : LOCAL_START_BLOCK_REASON);
         return;
     }
+    if(on && !standaloneAuthority) { queueWebCommand(1,1); return; }
+    if(!on) ble_t07_cancel_queued();
     relay_set(on);                    // SAME driver as BLE RELAY_ON/OFF.
     const PumpProtectionSnapshot observed = pump_protection_snapshot();
     const bool matches = observed.relay_on == on;
@@ -368,6 +425,8 @@ void handlePwm() {
         replyError(409, standaloneAuthority ? "FAN locked or sensor safety condition not met" : LOCAL_START_BLOCK_REASON);
         return;
     }
+    if(value>0 && !standaloneAuthority) { queueWebCommand(1,static_cast<uint8_t>(value)); return; }
+    if(value==0) ble_t07_cancel_queued();
     pwmSetter(static_cast<uint8_t>(value));
     const uint8_t observed = pwmGetter();
     const bool matches = observed == value;
@@ -389,8 +448,8 @@ void handleReset() {
         replyError(400, "Explicit reset confirmation required");
         return;
     }
-    if (!standaloneAuthority) { replyError(409, LOCAL_START_BLOCK_REASON); return; }
-    if (!localResetReady()) { replyError(409, "Local reset safety conditions not met"); return; }
+    if (!localResetReady()) { replyError(409, "Reset safety conditions not met"); return; }
+    if (!standaloneAuthority) { queueWebCommand(2,0); return; }
     bool accepted = false;
     bool stopped = false;
     bool locked = true;
@@ -645,7 +704,7 @@ function updateProtection(device,s){
   const request=typeof s.lock_requested==='boolean'?(s.lock_requested?'YES':'NO'):'N/A';
   const cloud=typeof s.cloud_protection_phase==='string'?s.cloud_protection_phase:'N/A';
   $(device+'Protection').textContent=lock; $(device+'Protection').closest('.protection').classList.toggle('locked',s.protection_locked===true);
-  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+(s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':s.local_control_mode==='LOCAL_ONLY'?' · HTTP: LOCAL ONLY':'');
+  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+(s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':s.local_control_mode==='LOCAL_ONLY'?' · HTTP: LOCAL ONLY':s.local_control_mode==='GATEWAY'?' · HTTP: GATEWAY':'');
   const reset=$(device+'Reset');
   reset.disabled=nodes[device].busy||!nodes[device].online||s.local_reset_enabled!==true;
   reset.textContent=reset.disabled?'RESET · WAIT':'RESET';
@@ -656,7 +715,7 @@ function updateFanControls(s){
   const stopOnly=s.local_start_enabled===false;
   const slider=$('fanPwmSlider'),apply=$('fanPwmApply');
   slider.disabled=!nodes.fan.online||nodes.fan.busy||!s.pwm_supported;
-  apply.disabled=slider.disabled||(Number(slider.value)!==0&&(stopOnly||s.protection_locked!==false||!valid));
+  apply.disabled=slider.disabled||(Number(slider.value)!==0&&(stopOnly||s.protection_locked!==false||(s.local_control_mode!=='GATEWAY'&&!valid)));
   apply.title=stopOnly?((s.local_start_reason||'Start unavailable')+'; select PWM 0 to stop'):'';
 }
 function updateDevice(s){
@@ -744,10 +803,20 @@ async function post(d,path,payload,label){
   n.busy=true;++n.epoch;$(d+'Reset').disabled=true;
   if(d==='fan'){$('fanPwmSlider').disabled=true;$('fanPwmApply').disabled=true;}else $('pumpPower').disabled=true;
   try{
-    const result=await requestNode(route,path,payload,d);
+    let result=await requestNode(route,path,payload,d);
+    if(result.queued===true){
+      if(!Number.isInteger(result.id)||result.id<=0)throw new Error('Invalid queued request');
+      const id=result.id,deadline=performance.now()+24000;
+      $('message').textContent=label+' · waiting for Gateway confirmation';
+      do {
+        await new Promise(resolve=>setTimeout(resolve,400));
+        result=await requestNode(route,'/api/t07/result?id='+id);
+      } while(result.pending===true&&performance.now()<deadline);
+      if(result.pending===true)throw new Error('Confirmation timeout; inspect actual state before retry');
+    }
     if(result.success!==true)throw new Error(result.error||'Command rejected');
     $('message').textContent=label+' · requested state observed';addAlarm(d,label,'Info','OBSERVED');
-  }catch(e){$('message').textContent=label+' failed: '+e.message;addAlarm(d,label,'Warning','NOT CONFIRMED');}
+  }catch(e){$('message').textContent=label+' not confirmed: '+e.message;addAlarm(d,label,'Warning','NOT CONFIRMED');}
   finally{if(d==='fan')pwmDirty=false;commandMessageUntil=Date.now()+5000;n.busy=false;await refresh();}
 }
 $('fanPwmSlider').addEventListener('input',()=>{pwmDirty=true;$('fanPwmValue').textContent=$('fanPwmSlider').value+' / 255 (edit)';if(nodes.fan.status)updateFanControls(nodes.fan.status);});
@@ -786,7 +855,7 @@ async function pollNode(route,expected){
 async function refresh(){
   if(refreshing)return;refreshing=true;
   try{await Promise.all([pollNode(null,localDevice),...(peer?[pollNode(peer,peer.device)]:[])]);
-    $('connectionState').textContent='FAN: '+(nodes.fan.online?'CONNECTED':'OFFLINE')+' · PUMP: '+(nodes.pump.online?'CONNECTED':'OFFLINE');
+    $('connectionState').textContent=localDevice?localDevice.toUpperCase()+': '+(nodes[localDevice].online?'CONNECTED':'OFFLINE'):'Waiting for local node';
     if(Date.now()>=commandMessageUntil)$('message').textContent='Realtime · '+new Date().toLocaleTimeString();
   }finally{refreshing=false;}
 }
@@ -837,6 +906,8 @@ void local_webserver_begin(const char* name, const char* id,
     const char* t07Headers[] = {"Origin", "X-T07-Device"};
     server.collectHeaders(t07Headers, 2);
     server.on("/api/status", HTTP_OPTIONS, handlePeerOptions);
+    server.on("/api/t07/result", HTTP_OPTIONS, handlePeerOptions);
+    server.on("/api/t07/result", HTTP_GET, handleWebResult);
     server.on("/api/pwm", HTTP_OPTIONS, handlePeerOptions);
     server.on("/api/relay", HTTP_OPTIONS, handlePeerOptions);
     server.on("/api/reset", HTTP_OPTIONS, handlePeerOptions);
