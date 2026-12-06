@@ -26,30 +26,15 @@ void local_webserver_poll();
 #define T07_STANDALONE_FAN 0
 #endif
 
-// T07: Allow authenticated PUMP Webserver ON/OFF and RESET while BLE/CoreIOT
-// remains enabled. This is separate from standalone mode.
-#ifndef T07_PUMP_WEB_CONTROL
-#define T07_PUMP_WEB_CONTROL 0
-#endif
-#ifndef T07_FAN_WEB_CONTROL
-#define T07_FAN_WEB_CONTROL 0
-#endif
-
 #if (T07_STANDALONE_PUMP != 0 && T07_STANDALONE_PUMP != 1) || \
-    (T07_STANDALONE_FAN != 0 && T07_STANDALONE_FAN != 1) || \
-    (T07_PUMP_WEB_CONTROL != 0 && T07_PUMP_WEB_CONTROL != 1) || \
-    (T07_FAN_WEB_CONTROL != 0 && T07_FAN_WEB_CONTROL != 1)
-#error "T07 control flags must be 0 or 1"
-#endif
-
-#if defined(USE_PUMP_CONFIG) && T07_PUMP_WEB_CONTROL && T07_STANDALONE_PUMP
-#error "Use either shared Webserver+BLE PUMP control or standalone PUMP control, not both"
-#endif
-#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL && T07_STANDALONE_FAN
-#error "Use either shared Webserver+BLE FAN control or standalone FAN control, not both"
+    (T07_STANDALONE_FAN != 0 && T07_STANDALONE_FAN != 1)
+#error "T07 standalone flags must be 0 or 1"
 #endif
 
 #if defined(USE_FAN_CONFIG) && T07_STANDALONE_FAN
+    #if !defined(T07_FAN_TRIP_TEMP_C) || !defined(T07_FAN_RESET_TEMP_C)
+        #error "T07 FAN standalone requires approved local temperature limits"
+    #endif
     #define T07_LOCAL_CONTROL_ACTIVE 1
 #elif defined(USE_PUMP_CONFIG) && T07_STANDALONE_PUMP
     #define T07_LOCAL_CONTROL_ACTIVE 1
@@ -58,9 +43,3 @@ void local_webserver_poll();
 #endif
 
 void local_webserver_enable_standalone();
-void local_webserver_enable_pump_web_control();
-void local_webserver_enable_fan_web_control();
-// Legacy gateway policy message accepted for compatibility/diagnostics only.
-// FAN START/RESET authorization is enforced at the ESP32.
-void local_webserver_set_fan_cloud_policy(bool allow_start, bool allow_reset,
-                                          uint32_t lease_ms);

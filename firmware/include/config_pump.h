@@ -12,13 +12,9 @@
 #define PIN_I2C_SDA         13
 #define PIN_I2C_SCL         14
 
-// Mức kích cho Module đóng ngắt 2 kênh OhStem.
-// Theo quy ước phần cứng ghi trong dự án: LOW = ON, HIGH = OFF.
+// Mức kích cho Module đóng ngắt 2 kênh OhStem
+// LOW = ON, HIGH = OFF
 #define RELAY_ACTIVE_LEVEL  HIGH
-
-// Bảo vệ nhiệt PUMP: khóa khi đạt ngưỡng trip; chỉ reset khi đã nguội.
-#define PUMP_TRIP_TEMP_C    45.0f
-#define PUMP_RESET_TEMP_C   40.0f
 
 // Chu kỳ gửi dữ liệu BLE (miligiây)
 #define TELEMETRY_INTERVAL_MS 1000

@@ -6,19 +6,12 @@
 #include <WiFi.h>
 #include <esp_system.h>
 #include <math.h>
-#include <freertos/FreeRTOS.h>
 
 #include "ble_service.h"
 #include "relay.h"
 
-#if defined(USE_PUMP_CONFIG)
-#include "config_pump.h"
-#endif
-
 #if defined(USE_FAN_CONFIG)
 bool fan_protection_is_locked();
-bool t07_fan_start_ready();
-bool t07_fan_reset_ready();
 bool fan_protection_lock();  // T07: existing firmware driver
 bool fan_protection_reset(); // T07: existing firmware driver
 void t07_fan_snapshot(uint8_t& pwm, bool& locked);  // T07
@@ -55,77 +48,72 @@ int aiState = -1;
 float aiConfidence = 0.0f;
 bool initialized = false;
 bool standaloneAuthority = false;  // Set explicitly by setup; never inferred from BLE disconnect.
-#if defined(USE_PUMP_CONFIG)
-bool pumpWebControlEnabled = false;
-bool pumpLocalControlAllowed() {
-#if T07_PUMP_WEB_CONTROL
-    return standaloneAuthority || pumpWebControlEnabled;
-#else
-    return standaloneAuthority;
-#endif
-}
-#endif
-
-#if defined(USE_FAN_CONFIG)
-bool fanWebControlEnabled = false;
-bool fanCloudStartAllowed = false;
-bool fanCloudResetAllowed = false;
-uint32_t fanCloudPolicyUpdatedAt = 0;
-uint32_t fanCloudPolicyLeaseMs = 0;
-portMUX_TYPE fanPolicyMux = portMUX_INITIALIZER_UNLOCKED;
-
-bool fanLocalControlAllowed() {
-#if T07_FAN_WEB_CONTROL
-    return standaloneAuthority || fanWebControlEnabled;
-#else
-    return standaloneAuthority;
-#endif
-}
-
-
-#endif
 
 constexpr uint32_t SENSOR_FRESH_MS = 3000;
-// Shared/CoreIOT mode blocks local ON/RESET by default unless the device has
-// an explicit shared-control flag; FAN uses its device-side interlock.
-// Standalone mode remains mutually exclusive with BLE.
+// Shared/CoreIOT mode has no local authorization for starting or resetting.
+// Standalone mode is an explicit firmware configuration, with BLE not started.
 constexpr const char* LOCAL_START_BLOCK_REASON =
     "HTTP start/reset disabled in shared mode: local authority is not configured";
-
+#if T07_LOCAL_CONTROL_ACTIVE && defined(USE_FAN_CONFIG)
+static_assert(T07_FAN_RESET_TEMP_C < T07_FAN_TRIP_TEMP_C,
+              "FAN reset temperature must be lower than trip temperature");
+static_assert(T07_FAN_RESET_TEMP_C >= -55.0f && T07_FAN_TRIP_TEMP_C <= 125.0f,
+              "FAN local temperature limits must be within the sensor range");
+#endif
 
 bool realFreshData() {
     return hasData && !latest.is_mock &&
            (uint32_t)(millis() - latestAt) <= SENSOR_FRESH_MS;
 }
 
-
-bool localStartReady() {
-#if defined(USE_PUMP_CONFIG)
-    if (!pumpLocalControlAllowed() || !realFreshData()) return false;
-    const PumpProtectionSnapshot p = pump_protection_snapshot();
-    return p.temp_valid && !p.locked;
-#elif defined(USE_FAN_CONFIG)
-#if T07_LOCAL_CONTROL_ACTIVE || T07_FAN_WEB_CONTROL
-    return fanLocalControlAllowed() && pwmSetter && pwmGetter && t07_fan_start_ready();
+#if defined(USE_FAN_CONFIG)
+bool fanLocalSafe() {
+#if T07_LOCAL_CONTROL_ACTIVE
+    return realFreshData() && latest.is_valid && latest.status == SENSOR_OK &&
+           isfinite(latest.temp) && latest.temp >= -55.0f &&
+           latest.temp < T07_FAN_TRIP_TEMP_C &&
+           isfinite(latest.ax) && isfinite(latest.ay) && isfinite(latest.az);
 #else
     return false;
 #endif
+}
+
+void enforceFanLocalProtection() {
+    if (!standaloneAuthority || fanLocalSafe()) return;
+    uint8_t pwm = 0;
+    bool locked = true;
+    t07_fan_snapshot(pwm, locked);
+    // Retry a failed stop, but do not repeat successful lock commands.
+    if (!locked || pwm != 0) fan_protection_lock();
+}
+#endif
+
+bool localStartReady() {
+    if (!standaloneAuthority || !realFreshData()) return false;
+#if defined(USE_FAN_CONFIG)
+    return pwmSetter && pwmGetter && fanLocalSafe() && !fan_protection_is_locked();
+#elif defined(USE_PUMP_CONFIG)
+    const PumpProtectionSnapshot p = pump_protection_snapshot();
+    return p.temp_valid && !p.locked;
 #else
     return false;
 #endif
 }
 
 bool localResetReady() {
-#if defined(USE_PUMP_CONFIG)
-    if (!pumpLocalControlAllowed() || !realFreshData()) return false;
+    if (!standaloneAuthority || !realFreshData()) return false;
+#if defined(USE_FAN_CONFIG) && T07_LOCAL_CONTROL_ACTIVE
+    uint8_t pwm = 0;
+    bool locked = true;
+    t07_fan_snapshot(pwm, locked);
+    // Proposed local-only reset policy: requires group approval before enabling.
+    // Idle is not evidence that every cloud-side alarm has cleared.
+    return locked && pwm == 0 && fanLocalSafe() &&
+           latest.temp <= T07_FAN_RESET_TEMP_C && aiState == 0 &&
+           isfinite(aiConfidence) && aiConfidence >= 0.60f;
+#elif defined(USE_PUMP_CONFIG)
     const PumpProtectionSnapshot p = pump_protection_snapshot();
-    return p.locked && !p.relay_on && p.temp_valid && p.temp <= PUMP_RESET_TEMP_C;
-#elif defined(USE_FAN_CONFIG)
-#if T07_LOCAL_CONTROL_ACTIVE || T07_FAN_WEB_CONTROL
-    return fanLocalControlAllowed() && t07_fan_reset_ready();
-#else
-    return false;
-#endif
+    return p.locked && !p.relay_on && p.temp_valid && p.temp <= 40.0f;
 #else
     return false;
 #endif
@@ -236,55 +224,29 @@ void handleStatus() {
     doc["protection_locked"] = protection.locked;
     doc["protection_service"] = "LOCAL";
     doc["protection_temperature_valid"] = protection.temp_valid;
-    doc["protection_trip_temp_c"] = PUMP_TRIP_TEMP_C;
-    doc["protection_reset_temp_c"] = PUMP_RESET_TEMP_C;
 #endif
     // These cloud/alarm attributes are not transported by the current local
     // Webserver API; expose null so the dashboard displays N/A, not a guess.
     doc["local_start_enabled"] = localStartReady();
     doc["local_reset_enabled"] = localResetReady();
-#if defined(USE_PUMP_CONFIG)
-    const bool localControlAllowed = pumpLocalControlAllowed();
-    doc["local_control_mode"] = pumpWebControlEnabled
-        ? "WEB_AND_BLE"
-        : (standaloneAuthority ? "LOCAL_ONLY" : "STOP_ONLY");
-    doc["local_control_reason"] = pumpWebControlEnabled
-        ? "Authenticated Webserver and BLE enabled; shared relay driver and thermal interlock"
-        : (standaloneAuthority
-            ? "Local authority; live sensor and device protection required"
-            : LOCAL_START_BLOCK_REASON);
-#elif defined(USE_FAN_CONFIG)
-    const bool localControlAllowed = fanLocalControlAllowed();
-    doc["local_control_mode"] = fanWebControlEnabled
-        ? "WEB_AND_BLE"
-        : (standaloneAuthority ? "LOCAL_ONLY" : "STOP_ONLY");
-    doc["local_control_reason"] = fanWebControlEnabled
-        ? "Authenticated Webserver and BLE enabled; ESP32 protection authority"
-        : (standaloneAuthority
-            ? "Local authority; live sensor and device protection required"
-            : LOCAL_START_BLOCK_REASON);
-#else
-    const bool localControlAllowed = standaloneAuthority;
     doc["local_control_mode"] = standaloneAuthority ? "LOCAL_ONLY" : "STOP_ONLY";
     doc["local_control_reason"] = standaloneAuthority
         ? "Local authority; live sensor and device protection required"
         : LOCAL_START_BLOCK_REASON;
-#endif
-
     // T07: report why controls are unavailable without changing authorization.
-    if (!localControlAllowed) {
+    if (!standaloneAuthority) {
         doc["local_start_reason"] = LOCAL_START_BLOCK_REASON;
         doc["local_reset_reason"] = LOCAL_START_BLOCK_REASON;
     } else if (!realFreshData()) {
         doc["local_start_reason"] = "Waiting for fresh real sensor data";
         doc["local_reset_reason"] = "Waiting for fresh real sensor data";
     } else {
-#if defined(USE_FAN_CONFIG) && (T07_LOCAL_CONTROL_ACTIVE || T07_FAN_WEB_CONTROL)
-        doc["local_start_reason"] = localStartReady() ? "Ready" : "Requires unlocked FAN and fresh MPU data";
-        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked FAN, PWM 0 and confident Idle with valid MPU";
+#if defined(USE_FAN_CONFIG) && T07_LOCAL_CONTROL_ACTIVE
+        doc["local_start_reason"] = localStartReady() ? "Ready" : "FAN locked or sensor/temperature condition not met";
+        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked FAN, PWM 0, safe temperature and confident Idle";
 #elif defined(USE_PUMP_CONFIG)
         doc["local_start_reason"] = localStartReady() ? "Ready" : "PUMP locked or temperature unavailable";
-        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked PUMP, relay OFF and valid temperature <= reset threshold";
+        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked PUMP, relay OFF and valid temperature <= 40 C";
 #endif
     }
     doc["cloud_protection_phase"] = nullptr;
@@ -301,26 +263,12 @@ void handleStatus() {
     doc["pwm"] = snapshotPwm;
     doc["protection_locked"] = snapshotLocked;
 #endif
-    const bool sensorFresh = hasData &&
-        (uint32_t)(millis() - latestAt) <= SENSOR_FRESH_MS;
     doc["sensor_available"] = hasData;
-    doc["sensor_fresh"] = sensorFresh;
+    doc["sensor_fresh"] = hasData && (uint32_t)(millis() - latestAt) <= SENSOR_FRESH_MS;
     doc["sensor_age_ms"] = hasData ? (uint32_t)(millis() - latestAt) : 0;
-#if defined(USE_PUMP_CONFIG)
-    // PUMP hardware uses DS18B20 only; the absent FAN MPU must not mark
-    // the PUMP temperature channel invalid.
-    const bool pumpSensorOk = hasData && sensorFresh && !latest.is_mock &&
-        !(latest.status & SENSOR_ERR_DS18B20);
-    doc["sensor_ok"] = pumpSensorOk;
-    doc["sensor_error"] = hasData
-        ? static_cast<int>(latest.status & SENSOR_ERR_DS18B20) : -1;
-    doc["accel_supported"] = false;
-#else
-    doc["sensor_ok"] = hasData && sensorFresh && !latest.is_mock && !(latest.status & SENSOR_ERR_MPU);
-    doc["sensor_error"] = hasData ? static_cast<int>(latest.status & SENSOR_ERR_MPU) : -1;
-    doc["accel_supported"] = true;
-#endif
+    doc["sensor_ok"] = hasData && latest.is_valid;
     doc["sensor_mock"] = hasData && latest.is_mock;
+    doc["sensor_error"] = hasData ? static_cast<int>(latest.status) : -1;
     doc["ai"] = aiState;
     if (isfinite(aiConfidence)) doc["ai_confidence"] = aiConfidence;
     else doc["ai_confidence"] = nullptr;
@@ -415,27 +363,14 @@ void handlePwm() {
         replyError(400, "PWM value out of range 0..255");
         return;
     }
-    // STOP is always available. Positive PWM requires the selected local
-    // authority and the device-side interlock.
+    // Positive PWM is only allowed by the explicitly configured local authority.
     if (value > 0 && !localStartReady()) {
-#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-        Serial.println("[HTTP RX] FAN PWM START rejected: ESP32 device/sensor gate");
-        replyError(409, "FAN START requires unlocked device and fresh MPU data");
-#else
         replyError(409, standaloneAuthority ? "FAN locked or sensor safety condition not met" : LOCAL_START_BLOCK_REASON);
-#endif
         return;
     }
-#if defined(USE_FAN_CONFIG)
-    Serial.printf("[HTTP RX] FAN PWM request: %d/255\n", value);
-#endif
     pwmSetter(static_cast<uint8_t>(value));
     const uint8_t observed = pwmGetter();
     const bool matches = observed == value;
-#if defined(USE_FAN_CONFIG)
-    Serial.printf("[HTTP RESULT] FAN PWM requested=%d observed=%u result=%s\n",
-                  value, (unsigned)observed, matches ? "SUCCESS" : "REJECTED");
-#endif
     JsonDocument response;
     response["success"] = matches;
     response["pwm"] = observed;
@@ -454,34 +389,8 @@ void handleReset() {
         replyError(400, "Explicit reset confirmation required");
         return;
     }
-#if defined(USE_PUMP_CONFIG)
-    if (!pumpLocalControlAllowed()) {
-        replyError(409, LOCAL_START_BLOCK_REASON);
-        return;
-    }
-#elif defined(USE_FAN_CONFIG)
-    if (!fanLocalControlAllowed()) {
-        replyError(409, LOCAL_START_BLOCK_REASON);
-        return;
-    }
-#else
-    if (!standaloneAuthority) {
-        replyError(409, LOCAL_START_BLOCK_REASON);
-        return;
-    }
-#endif
-    if (!localResetReady()) {
-#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-        Serial.println("[HTTP RX] FAN RESET rejected: ESP32 device/sensor gate");
-        replyError(409, "FAN RESET requires locked FAN, PWM 0, valid MPU and confident Idle");
-#else
-        replyError(409, "Local reset safety conditions not met");
-#endif
-        return;
-    }
-#if defined(USE_FAN_CONFIG)
-    Serial.println("[HTTP RX] FAN PROTECTION RESET requested");
-#endif
+    if (!standaloneAuthority) { replyError(409, LOCAL_START_BLOCK_REASON); return; }
+    if (!localResetReady()) { replyError(409, "Local reset safety conditions not met"); return; }
     bool accepted = false;
     bool stopped = false;
     bool locked = true;
@@ -497,13 +406,6 @@ void handleReset() {
     locked = p.locked;
 #endif
     const bool ok = accepted && stopped && !locked;
-#if defined(USE_FAN_CONFIG)
-    Serial.printf("[HTTP RESULT] FAN RESET | accepted=%s stopped=%s locked=%s | %s\n",
-                  accepted ? "TRUE" : "FALSE",
-                  stopped ? "TRUE" : "FALSE",
-                  locked ? "TRUE" : "FALSE",
-                  ok ? "SUCCESS" : "FAILED");
-#endif
     JsonDocument response;
     response["success"] = ok;
     response["protection_locked"] = locked;
@@ -600,7 +502,8 @@ canvas{width:100%;height:100%;display:block}
 /* T07 V8.7: independent FAN and PUMP dashboards.
    Panels remain in the DOM so existing telemetry, controls and alarm logic
    continue to run; only the irrelevant visual sections are hidden. */
-.device-panel,.chart-panel,.alarm-panel{display:none}
+body.fan-only .device-panel,body.fan-only .chart-panel,body.fan-only .alarm-panel,
+body.pump-only .device-panel,body.pump-only .chart-panel,body.pump-only .alarm-panel{display:none}
 #peerConnection{display:none!important}
 
 body.fan-only #fanPanel,
@@ -742,9 +645,7 @@ function updateProtection(device,s){
   const request=typeof s.lock_requested==='boolean'?(s.lock_requested?'YES':'NO'):'N/A';
   const cloud=typeof s.cloud_protection_phase==='string'?s.cloud_protection_phase:'N/A';
   $(device+'Protection').textContent=lock; $(device+'Protection').closest('.protection').classList.toggle('locked',s.protection_locked===true);
-  const httpMode=s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':s.local_control_mode==='LOCAL_ONLY'?' · HTTP: LOCAL ONLY':s.local_control_mode==='WEB_AND_BLE'?' · HTTP: WEB + BLE':'';
-  const pumpThermal=device==='pump'?(s.protection_temperature_valid===true?' · Trip ≥ '+fmt(s.protection_trip_temp_c,1)+' °C · Reset ≤ '+fmt(s.protection_reset_temp_c,1)+' °C':' · Waiting for valid DS18B20 temperature'):'';
-  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+httpMode+pumpThermal;
+  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+(s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':s.local_control_mode==='LOCAL_ONLY'?' · HTTP: LOCAL ONLY':'');
   const reset=$(device+'Reset');
   reset.disabled=nodes[device].busy||!nodes[device].online||s.local_reset_enabled!==true;
   reset.textContent=reset.disabled?'RESET · WAIT':'RESET';
@@ -760,7 +661,7 @@ function updateFanControls(s){
 }
 function updateDevice(s){
   const d=s.device,valid=s.sensor_available===true&&s.sensor_fresh===true&&s.sensor_ok===true;
-  if(!peer || peer.device===d)applyDeviceLayout(d);
+  if(d===localDevice)applyDeviceLayout(d);
   const tempValid=typeof s.sensor_temperature_valid==='boolean'?s.sensor_temperature_valid:valid;
   const temp=tempValid&&Number.isFinite(s.temp)?fmt(s.temp,1)+' °C':'N/A';
   const locked=s.protection_locked===true;
@@ -911,61 +812,6 @@ void local_webserver_enable_standalone() {
 #endif
 }
 
-void local_webserver_enable_pump_web_control() {
-#if defined(USE_PUMP_CONFIG) && T07_PUMP_WEB_CONTROL
-    // Explicit opt-in: HTTP control is enabled while BLE/CoreIOT stays active.
-    // Both interfaces use relay.cpp's same mutex-protected safety interlock.
-    pumpWebControlEnabled = true;
-    Serial.println("[T07] PUMP Webserver ON/OFF and RESET enabled; BLE remains active");
-#endif
-}
-
-void local_webserver_enable_fan_web_control() {
-#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-    portENTER_CRITICAL(&fanPolicyMux);
-    fanWebControlEnabled = true;
-    fanCloudStartAllowed = false;
-    fanCloudResetAllowed = false;
-    fanCloudPolicyLeaseMs = 0;
-    fanCloudPolicyUpdatedAt = 0;
-    portEXIT_CRITICAL(&fanPolicyMux);
-    Serial.println("[T07] FAN Webserver PWM/RESET enabled; BLE remains active; ESP32 protection authority");
-#endif
-}
-
-void local_webserver_set_fan_cloud_policy(bool allow_start, bool allow_reset,
-                                          uint32_t lease_ms) {
-#if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-    if (!fanWebControlEnabled) return;
-    // NORMAL and WAIT_RESET are mutually exclusive authorization states.
-    if ((allow_start && allow_reset) || lease_ms < 1000 || lease_ms > 10000) {
-        allow_start = false;
-        allow_reset = false;
-        lease_ms = 0;
-    }
-    bool changed = false;
-    portENTER_CRITICAL(&fanPolicyMux);
-    changed = (fanCloudStartAllowed != allow_start) ||
-              (fanCloudResetAllowed != allow_reset) ||
-              (fanCloudPolicyLeaseMs != lease_ms);
-    fanCloudStartAllowed = allow_start;
-    fanCloudResetAllowed = allow_reset;
-    fanCloudPolicyUpdatedAt = millis();
-    fanCloudPolicyLeaseMs = lease_ms;
-    portEXIT_CRITICAL(&fanPolicyMux);
-    if (changed) {
-        Serial.printf("[T07 FAN POLICY] START=%s RESET=%s LEASE=%lu ms\n",
-                      allow_start ? "ALLOW" : "DENY",
-                      allow_reset ? "ALLOW" : "DENY",
-                      (unsigned long)lease_ms);
-    }
-#else
-    (void)allow_start;
-    (void)allow_reset;
-    (void)lease_ms;
-#endif
-}
-
 void local_webserver_begin(const char* name, const char* id,
                            LocalPwmSetter set_pwm, LocalPwmGetter get_pwm) {
     deviceName = name;
@@ -1019,9 +865,15 @@ void local_webserver_update(const SensorData& data, int state, float confidence)
     latestAt = millis();
     aiState = state;
     aiConfidence = confidence;
+#if defined(USE_FAN_CONFIG)
+    enforceFanLocalProtection();
+#endif
 }
 
 void local_webserver_poll() {
+#if defined(USE_FAN_CONFIG)
+    enforceFanLocalProtection();
+#endif
     if (!initialized) return;
     server.handleClient();
     // Prints the STA address once. AP remains usable if the router disconnects.

@@ -30,9 +30,6 @@ CONNECTED = {}
 SCAN_TIMEOUT = 5.0
 RETRY_DELAY = 3.0
 ACK_TIMEOUT = 5.0
-FAN_POLICY_LEASE_MS = 5000
-FAN_POLICY_REFRESH_SECONDS = 2.0
-FAN_POLICY_WRITE_TIMEOUT = 2.0
 # Prevent simultaneous console and cloud RPC commands for the same ESP32.
 COMMAND_LOCKS = {"fan": asyncio.Lock(), "pump": asyncio.Lock()}
 
@@ -239,33 +236,6 @@ async def send_fan_protection_command(client, node_info, locked):
     print("[FAN] Protection confirmation timeout")
     return False
 
-
-async def send_fan_web_policy(client, node_info, allow_start, allow_reset):
-    """Refresh the ESP32's short-lived local FAN authorization from CoreIOT."""
-    if (node_info["id"] != "fan" or CONNECTED.get("fan") is not client
-            or not client.is_connected):
-        return False
-    if type(allow_start) is not bool or type(allow_reset) is not bool:
-        return False
-    if allow_start and allow_reset:
-        return False
-
-    payload = json.dumps({
-        "cmd": "FAN_WEB_POLICY",
-        "allow_start": allow_start,
-        "allow_reset": allow_reset,
-        "lease_ms": FAN_POLICY_LEASE_MS,
-    }).encode("utf-8")
-    await asyncio.wait_for(
-        client.write_gatt_char(node_info["command_uuid"], payload, response=True),
-        timeout=FAN_POLICY_WRITE_TIMEOUT,
-    )
-    print(f"[FAN POLICY TX] START={'ALLOW' if allow_start else 'DENY'} "
-          f"RESET={'ALLOW' if allow_reset else 'DENY'} "
-          f"LEASE={FAN_POLICY_LEASE_MS}ms")
-    return True
-
-
 async def send_pump_protection_command(client, node_info, locked, bridge=None):
     if node_info["id"] != "pump" or CONNECTED.get("pump") is not client or not client.is_connected:
         return False
@@ -292,11 +262,7 @@ async def send_pump_protection_command(client, node_info, locked, bridge=None):
 
 
 async def pump_reconcile(bridge, config):
-    # Keep CoreIOT and device-side resets in sync.
-    # A Webserver RESET is executed locally on the ESP32, so it does not pass
-    # through cloud_rpc() and cannot call queue_pump_reset_ack() there.
-    # Detect that safe device-side reset here and acknowledge it to CoreIOT
-    # instead of immediately re-locking the pump.
+    # Never automatically unlock. Retry a cloud-requested lock after reconnect.
     while True:
         await asyncio.sleep(1)
         shared = bridge.protection_snapshot("pump")
@@ -307,69 +273,17 @@ async def pump_reconcile(bridge, config):
                 or not client.is_connected or telemetry_status("pump") != "FRESH"
                 or state.get("protection_locked") is not False):
             continue
-
         async with COMMAND_LOCKS["pump"]:
-            # Re-read all shared/device state while holding the same command
-            # lock used by CoreIOT RPCs, avoiding a race with a cloud RESET.
             shared = bridge.protection_snapshot("pump")
             state = node_states.get("pump") or {}
-            if (not shared or shared.get("protection_requested") is not True
-                    or shared.get("protection_phase") == "RESET_ACK_PENDING_CLOUD"
-                    or CONNECTED.get("pump") is not client or not client.is_connected
-                    or telemetry_status("pump") != "FRESH"
-                    or state.get("protection_locked") is not False):
-                continue
-
-            temp = state.get("temp")
-            safe_device_reset = (
-                shared.get("protection_phase") == "WAIT_RESET"
-                and shared.get("protection_alarm_active") is False
-                and state.get("relay") == 0
-                and state.get("temp_valid") is True
-                and isinstance(temp, (int, float))
-                and not isinstance(temp, bool)
-                and 0 < temp <= 40
-            )
-
-            if safe_device_reset:
-                # The ESP32 has already applied its own mutex-protected
-                # temperature interlock and reports unlocked + relay OFF.
-                # Queue the same cloud ACK used by the CoreIOT RESET path.
-                if bridge.queue_pump_reset_ack():
-                    print("[PUMP RECONCILE] Device-side RESET confirmed; CoreIOT ACK queued")
-                    continue
-                print("[PUMP RECONCILE] RESET observed but CoreIOT ACK could not be queued; restoring LOCK")
-            else:
-                print("[PUMP RECONCILE] Unlocked state is not a confirmed safe RESET; restoring LOCK")
-
-            # Fail closed if the cloud is not in WAIT_RESET, telemetry is not
-            # safe, or the reset acknowledgement cannot be delivered.
-            try:
-                await send_pump_protection_command(client, config["pump"], True, bridge)
-            except Exception as exc:
-                print(f"[PUMP RECONCILE] {exc}")
-
-
-async def fan_reconcile(bridge, config):
-    """Reconcile reset acknowledgements without replaying stale cloud locks."""
-    while True:
-        await asyncio.sleep(0.5)
-        client = CONNECTED.get("fan")
-        if client is None or not client.is_connected:
-            continue
-        async with COMMAND_LOCKS["fan"]:
-            shared = bridge.protection_snapshot("fan")
-            state = node_states.get("fan") or {}
-            if (shared is None or telemetry_status("fan") != "FRESH"
-                    or CONNECTED.get("fan") is not client):
-                continue
-            # ESP32 is authoritative. Explicit live lock RPCs still work;
-            # cached shared attributes must never replay a pre-outage lock.
-            if (shared.get("protection_phase") == "WAIT_RESET"
-                    and shared.get("protection_alarm_active") is False
-                    and state.get("protection_locked") is False
-                    and state.get("pwm") == 0):
-                bridge.queue_fan_reset_ack()
+            if (shared and shared.get("protection_requested") is True
+                    and shared.get("protection_phase") != "RESET_ACK_PENDING_CLOUD"
+                    and CONNECTED.get("pump") is client and client.is_connected
+                    and telemetry_status("pump") == "FRESH" and state.get("protection_locked") is False):
+                try:
+                    await send_pump_protection_command(client, config["pump"], True, bridge)
+                except Exception as exc:
+                    print(f"[PUMP RECONCILE] {exc}")
 
 
 async def receive_node(node_id, device, info, bridge=None):
@@ -621,20 +535,6 @@ async def main():
                     confirmed = await send_fan_protection_command(
                         client, info, locked
                     )
-                    if confirmed and not locked:
-                        state = node_states.get("fan") or {}
-                        ack_queued = (
-                            telemetry_status("fan") == "FRESH"
-                            and state.get("protection_locked") is False
-                            and state.get("pwm") == 0
-                            and bridge.queue_fan_reset_ack()
-                        )
-                        if not ack_queued:
-                            return {
-                                "success": True,
-                                "protection_locked": False,
-                                "cloud_sync_pending": True
-                            }
 
                 return {
                     "success": confirmed,
@@ -691,7 +591,6 @@ async def main():
 
     if bridge is not None:
         tasks.append(asyncio.create_task(pump_reconcile(bridge, config)))
-        tasks.append(asyncio.create_task(fan_reconcile(bridge, config)))
 
     try:
         if "--control" in sys.argv:
