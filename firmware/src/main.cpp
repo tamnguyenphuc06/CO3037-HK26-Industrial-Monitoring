@@ -72,14 +72,9 @@ public:
 static bool t07MpuValid = false;
 static bool t07HasSample = false;
 static uint32_t t07SampleAt = 0;
-static uint32_t t07RunAt = 0;
-static uint32_t t07BadAt = 0;
-static bool t07BadActive = false;
 static int t07Ai = -1;
 static float t07Confidence = 0;
 static constexpr uint32_t T07_FRESH_MS = 3000;
-static constexpr uint32_t T07_SPINUP_MS = 4000;
-static constexpr uint32_t T07_BAD_MS = 3000;
 
 static bool t07_sensor_ready_locked() {
     return t07HasSample && t07MpuValid &&
@@ -107,15 +102,9 @@ static void t07_check_locked() {
         return;
     }
     if (!t07_sensor_ready_locked()) { t07_trip_locked(); return; }
-    if (fanPwmDuty == 0) { t07BadActive = false; return; }
-    const uint32_t now = millis();
-    if (uint32_t(now - t07RunAt) < T07_SPINUP_MS) return;
-    // Low speed is a valid operating class; idle/unknown while commanded ON is not.
-    const bool bad = (t07Ai != 1 && t07Ai != 2) ||
-                     !isfinite(t07Confidence) || t07Confidence < 0.60f;
-    if (!bad) { t07BadActive = false; return; }
-    if (!t07BadActive) { t07BadAt = now; t07BadActive = true; }
-    if (uint32_t(now - t07BadAt) >= T07_BAD_MS) t07_trip_locked();
+    // TinyML remains monitoring-only here.
+    // Keep the existing sensor-validity and protection checks.
+    // Do not automatically trip FAN based on TinyML classification.
 }
 static void t07_fan_update(const SensorData& data, int ai, float confidence) {
     T07FanGuard guard;
@@ -145,7 +134,6 @@ void fan_set_pwm(uint8_t duty) {
     }
 
     if (ledcWrite(PIN_FAN_D3, duty)) {
-        if (fanPwmDuty == 0 && duty > 0) { t07RunAt = millis(); t07BadActive = false; }
         fanPwmDuty = duty;
         Serial.printf("[FAN] PWM updated: %u/255\n",
                       (unsigned)fanPwmDuty);
