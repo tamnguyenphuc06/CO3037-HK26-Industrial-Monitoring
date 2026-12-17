@@ -9,8 +9,8 @@
 #define PIN_RELAY           6       // Kênh 1 của Module đóng ngắt 2 kênh OhStem (cắm Máy bơm USB)
 #define PIN_PUMP_CH2        7       // Kênh 2 để trống (khóa tắt an toàn khi khởi động)
 #define PIN_DS18B20         1       // Giữ cùng chân GPIO 1 như Node Fan để tiện cắm chung DS18B20
-#define PIN_I2C_SDA         13
-#define PIN_I2C_SCL         14
+#define PIN_I2C_SDA         11
+#define PIN_I2C_SCL         12
 
 // Mức kích cho Module đóng ngắt 2 kênh OhStem.
 // Theo quy ước phần cứng ghi trong dự án: LOW = ON, HIGH = OFF.
