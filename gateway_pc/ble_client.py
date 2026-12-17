@@ -148,13 +148,18 @@ async def send_pwm_command(client, node_info, duty):
 
     state = node_states.get("fan") or {}
 
-    # Khi chua xac minh mo khoa, chi cho phep PWM = 0
+    # Khi chua xac minh mo khoa va nhiet do an toan, chi cho phep PWM = 0
     if duty > 0:
+        temp = state.get("temp")
         if (
             telemetry_status("fan") != "FRESH"
             or state.get("protection_locked") is not False
+            or state.get("temp_valid") is False
+            or not isinstance(temp, (int, float))
+            or isinstance(temp, bool)
+            or not (0 < temp < 45)
         ):
-            print("[PWM REJECTED] FAN locked or unconfirmed")
+            print("[PWM REJECTED] FAN locked, unsafe temperature, or unconfirmed")
             return False
 
     payload = build_pwm_command(duty)
@@ -365,10 +370,18 @@ async def fan_reconcile(bridge, config):
                 continue
             # ESP32 is authoritative. Explicit live lock RPCs still work;
             # cached shared attributes must never replay a pre-outage lock.
+            temp = state.get("temp")
+            temp_safe = (
+                state.get("temp_valid") is not False
+                and isinstance(temp, (int, float))
+                and not isinstance(temp, bool)
+                and 0 < temp <= 40
+            )
             if (shared.get("protection_phase") == "WAIT_RESET"
                     and shared.get("protection_alarm_active") is False
                     and state.get("protection_locked") is False
-                    and state.get("pwm") == 0):
+                    and state.get("pwm") == 0
+                    and temp_safe):
                 bridge.queue_fan_reset_ack()
 
 
@@ -587,14 +600,22 @@ async def main():
                         }
 
                     state = node_states.get("fan") or {}
+                    temp = state.get("temp")
+                    temp_safe = (
+                        state.get("temp_valid") is not False
+                        and isinstance(temp, (int, float))
+                        and not isinstance(temp, bool)
+                        and 0 < temp <= 40
+                    )
                     if (
                         telemetry_status("fan") != "FRESH"
                         or state.get("protection_locked") is not True
                         or state.get("pwm") != 0
+                        or not temp_safe
                     ):
                         return {
                             "success": False,
-                            "error": "FAN lock state not confirmed"
+                            "error": "FAN lock or safe temperature state not confirmed"
                         }
 
                     locked = False
@@ -602,6 +623,14 @@ async def main():
                 async with COMMAND_LOCKS["fan"]:
                     # Recheck before releasing the lock if commands were queued.
                     if not locked:
+                        recheck_state = node_states.get("fan") or {}
+                        recheck_temp = recheck_state.get("temp")
+                        recheck_temp_safe = (
+                            recheck_state.get("temp_valid") is not False
+                            and isinstance(recheck_temp, (int, float))
+                            and not isinstance(recheck_temp, bool)
+                            and 0 < recheck_temp <= 40
+                        )
                         if (
                             bridge is None
                             or not bridge.connected.is_set()
@@ -610,8 +639,9 @@ async def main():
                             or bridge.fan_shared.get("protection_phase") != "WAIT_RESET"
                             or bridge.fan_shared.get("protection_alarm_active") is not False
                             or telemetry_status("fan") != "FRESH"
-                            or (node_states.get("fan") or {}).get("protection_locked") is not True
-                            or (node_states.get("fan") or {}).get("pwm") != 0
+                            or recheck_state.get("protection_locked") is not True
+                            or recheck_state.get("pwm") != 0
+                            or not recheck_temp_safe
                             or not client.is_connected
                         ):
                             return {
@@ -623,10 +653,18 @@ async def main():
                     )
                     if confirmed and not locked:
                         state = node_states.get("fan") or {}
+                        ack_temp = state.get("temp")
+                        ack_temp_safe = (
+                            state.get("temp_valid") is not False
+                            and isinstance(ack_temp, (int, float))
+                            and not isinstance(ack_temp, bool)
+                            and 0 < ack_temp <= 40
+                        )
                         ack_queued = (
                             telemetry_status("fan") == "FRESH"
                             and state.get("protection_locked") is False
                             and state.get("pwm") == 0
+                            and ack_temp_safe
                             and bridge.queue_fan_reset_ack()
                         )
                         if not ack_queued:

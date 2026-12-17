@@ -630,7 +630,7 @@ class CoreIoTBridge:
                 values["protection_locked"] = data["protection_locked"]
 
             # T07: expose authoritative device readiness alongside existing keys.
-            for key in ("mpu_valid", "reset_ready", "local_authority"):
+            for key in ("temp_valid", "mpu_valid", "reset_ready", "local_authority"):
                 if type(data.get(key)) is bool:
                     values[key] = data[key]
 

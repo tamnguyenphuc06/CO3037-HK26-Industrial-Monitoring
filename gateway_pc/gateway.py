@@ -54,6 +54,11 @@ def process_message(raw_message):
         for field in ('protection_locked', 'temp_valid'):
             if field in data and type(data[field]) is not bool:
                 raise ValueError(f'Invalid Boolean: {field}')
+        if node_id == 'fan':
+            if data.get('temp_valid') is True and not -55 <= data['temp'] <= 125:
+                raise ValueError('Temperature outside sensor range')
+            if data.get('pwm', 0) > 0 and (data.get('protection_locked') or data.get('temp_valid') is False or data['temp'] >= 45):
+                print('[FAN WARNING] Unsafe reported state; inspect device immediately')
         if node_id == 'pump':
             if not all(k in data for k in ('protection_locked', 'temp_valid')):
                 raise ValueError('PUMP protection telemetry missing; update firmware')

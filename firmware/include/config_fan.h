@@ -16,6 +16,10 @@
 // Quy ước mức kích Relay (0: Kích LOW, 1: Kích HIGH)
 #define RELAY_ACTIVE_LEVEL  LOW     // Đa số module Relay trên thị trường kích mức LOW
 
+// Bảo vệ nhiệt FAN: khóa khi đạt ngưỡng trip; chỉ reset khi đã nguội.
+#define FAN_TRIP_TEMP_C     45.0f
+#define FAN_RESET_TEMP_C    40.0f
+
 // Chu kỳ gửi dữ liệu BLE (miligiây)
 #define TELEMETRY_INTERVAL_MS 1000
 

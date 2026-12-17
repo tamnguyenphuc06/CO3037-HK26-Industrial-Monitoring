@@ -68,43 +68,68 @@ public:
     T07FanGuard& operator=(const T07FanGuard&) = delete;
 };
 
-// T07: device-side interlock, shared by HTTP and BLE. No DS18B20 required.
+// T07: device-side interlock, shared by HTTP and BLE.
+// Requires fresh valid MPU-6500, fresh valid DS18B20, and safe temperature.
 static bool t07MpuValid = false;
+static bool t07TempValid = false;
+static float t07TempC = 0.0f;
 static bool t07HasSample = false;
 static uint32_t t07SampleAt = 0;
 static int t07Ai = -1;
 static float t07Confidence = 0;
 static constexpr uint32_t T07_FRESH_MS = 3000;
 
-static bool t07_sensor_ready_locked() {
-    return t07HasSample && t07MpuValid &&
+static bool t07_sample_fresh_locked() {
+    return t07HasSample &&
            uint32_t(millis() - t07SampleAt) <= T07_FRESH_MS;
+}
+static bool t07_mpu_ready_locked() {
+    return t07_sample_fresh_locked() && t07MpuValid;
+}
+static bool t07_temp_ready_locked() {
+    return t07_sample_fresh_locked() && t07TempValid;
+}
+static bool t07_sensor_ready_locked() {
+    return t07_mpu_ready_locked() && t07_temp_ready_locked() &&
+           t07TempC < FAN_TRIP_TEMP_C;
 }
 static bool t07_idle_locked() {
     return t07Ai == 0 && isfinite(t07Confidence) && t07Confidence >= 0.60f;
 }
-bool t07_fan_start_ready() {
-    T07FanGuard guard;
-    return guard && !fanProtectionLocked && t07_sensor_ready_locked();
-}
-bool t07_fan_reset_ready() {
-    T07FanGuard guard;
-    return guard && fanProtectionLocked && fanPwmDuty == 0 &&
-           t07_sensor_ready_locked() && t07_idle_locked();
-}
-static void t07_trip_locked() {
+static void t07_trip_locked(const char* reason) {
+    const bool changed = !fanProtectionLocked || fanPwmDuty != 0;
     fanProtectionLocked = true;
     if (ledcWrite(PIN_FAN_D3, 0)) fanPwmDuty = 0;
+    if (changed && reason) {
+        Serial.printf("[FAN] Protection LOCKED: %s\n", reason);
+    }
 }
 static void t07_check_locked() {
     if (fanProtectionLocked) {
-        if (fanPwmDuty != 0) t07_trip_locked();
+        if (fanPwmDuty != 0) t07_trip_locked("locked_nonzero_pwm");
         return;
     }
-    if (!t07_sensor_ready_locked()) { t07_trip_locked(); return; }
+    if (!t07_sample_fresh_locked()) { t07_trip_locked("sensor_stale"); return; }
+    if (!t07MpuValid) { t07_trip_locked("mpu_error"); return; }
+    if (!t07TempValid) { t07_trip_locked("ds18b20_error"); return; }
+    if (t07TempC >= FAN_TRIP_TEMP_C) { t07_trip_locked("over_temperature"); return; }
     // TinyML remains monitoring-only here.
-    // Keep the existing sensor-validity and protection checks.
+    // Keep the existing sensor-validity and thermal protection checks.
     // Do not automatically trip FAN based on TinyML classification.
+}
+bool t07_fan_start_ready() {
+    T07FanGuard guard;
+    if (!guard) return false;
+    t07_check_locked();
+    return !fanProtectionLocked && t07_sensor_ready_locked();
+}
+bool t07_fan_reset_ready() {
+    T07FanGuard guard;
+    if (!guard) return false;
+    t07_check_locked();
+    return fanProtectionLocked && fanPwmDuty == 0 &&
+           t07_mpu_ready_locked() && t07_temp_ready_locked() &&
+           t07TempC <= FAN_RESET_TEMP_C && t07_idle_locked();
 }
 static void t07_fan_update(const SensorData& data, int ai, float confidence) {
     T07FanGuard guard;
@@ -113,6 +138,10 @@ static void t07_fan_update(const SensorData& data, int ai, float confidence) {
     t07SampleAt = millis();
     t07MpuValid = !data.is_mock && !(data.status & SENSOR_ERR_MPU) &&
                   isfinite(data.ax) && isfinite(data.ay) && isfinite(data.az);
+    t07TempValid = !data.is_mock && !(data.status & SENSOR_ERR_DS18B20) &&
+                   isfinite(data.temp) && data.temp >= -55.0f &&
+                   data.temp <= 125.0f;
+    t07TempC = t07TempValid ? data.temp : 0.0f;
     t07Ai = ai;
     t07Confidence = confidence;
     t07_check_locked();
@@ -128,8 +157,9 @@ void fan_set_pwm(uint8_t duty) {
     T07FanGuard t07Guard;
     if (!t07Guard) return;
 
+    t07_check_locked();
     if (duty > 0 && (fanProtectionLocked || !t07_sensor_ready_locked())) {
-        Serial.println("[FAN] PWM rejected: Protection LOCKED");
+        Serial.println("[FAN] PWM rejected: Protection LOCKED or unsafe sensor/temp");
         return;
     }
 
@@ -162,9 +192,24 @@ bool fan_protection_reset() {
     T07FanGuard t07Guard;
     if (!t07Guard) return false;
 
-    if (!fanProtectionLocked || fanPwmDuty != 0 ||
-        !t07_sensor_ready_locked() || !t07_idle_locked()) {
+    t07_check_locked();
+    if (!fanProtectionLocked) {
         Serial.println("[FAN] Already unlocked");
+        return false;
+    }
+
+    if (fanPwmDuty != 0 ||
+        !t07_mpu_ready_locked() ||
+        !t07_temp_ready_locked() ||
+        t07TempC > FAN_RESET_TEMP_C ||
+        !t07_idle_locked()) {
+        Serial.printf("[FAN] RESET REJECTED: pwm=%u mpu=%d temp_ok=%d temp=%.1f ai=%d conf=%.2f\n",
+                      (unsigned)fanPwmDuty,
+                      t07MpuValid ? 1 : 0,
+                      t07TempValid ? 1 : 0,
+                      (double)t07TempC,
+                      t07Ai,
+                      (double)t07Confidence);
         return false;
     }
 
@@ -184,6 +229,7 @@ bool fan_protection_is_locked() {
     T07FanGuard t07Guard;
     if (!t07Guard) return true;
 
+    t07_check_locked();
     return fanProtectionLocked;
 }
 
@@ -191,6 +237,7 @@ static uint8_t fan_get_pwm() {
     T07FanGuard t07Guard;
     if (!t07Guard) return 0;
 
+    t07_check_locked();
     return fanPwmDuty;
 }
 
@@ -203,20 +250,26 @@ void t07_fan_snapshot(uint8_t& pwm, bool& locked) {
         return;
     }
 
+    t07_check_locked();
     pwm = fanPwmDuty;
     locked = fanProtectionLocked;
 }
 
 // T07: BLE reports actual interlock readiness, not cloud authorization.
 void t07_fan_telemetry_snapshot(uint8_t& pwm, bool& locked, bool& mpuReady,
-                                bool& resetReady) {
+                                bool& resetReady, bool& tempReady, float& tempC) {
     T07FanGuard guard;
     pwm = 0; locked = true; mpuReady = false; resetReady = false;
+    tempReady = false; tempC = 0.0f;
     if (!guard) return;
+    t07_check_locked();
     pwm = fanPwmDuty;
     locked = fanProtectionLocked;
-    mpuReady = t07_sensor_ready_locked();
-    resetReady = locked && pwm == 0 && mpuReady && t07_idle_locked();
+    mpuReady = t07_mpu_ready_locked();
+    tempReady = t07_temp_ready_locked();
+    tempC = tempReady ? t07TempC : 0.0f;
+    resetReady = locked && pwm == 0 && mpuReady && tempReady &&
+                 t07TempC <= FAN_RESET_TEMP_C && t07_idle_locked();
 }
 
 static SensorData latestFanData{};
@@ -346,7 +399,7 @@ Serial.begin(115200);
 #if defined(USE_FAN_CONFIG)
 
     tinyml_init();
-    if (xTaskCreate(t07_fan_watchdog, "t07-fan-guard", 3072, nullptr, 2, nullptr) != pdPASS) {
+    if (xTaskCreate(t07_fan_watchdog, "t07-fan-guard", 4096, nullptr, 2, nullptr) != pdPASS) {
         Serial.println("[T07] watchdog unavailable; refusing startup");
         for (;;) delay(1000);
     }

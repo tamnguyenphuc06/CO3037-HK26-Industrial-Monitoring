@@ -14,7 +14,7 @@
     bool fan_protection_reset();
     bool fan_protection_is_locked();
     void t07_fan_snapshot(uint8_t& pwm, bool& locked);  // T07
-    void t07_fan_telemetry_snapshot(uint8_t&, bool&, bool&, bool&);
+    void t07_fan_telemetry_snapshot(uint8_t&, bool&, bool&, bool&, bool&, float&);
 #elif defined(USE_PUMP_CONFIG)
     #include "config_pump.h"
 #endif
@@ -205,18 +205,17 @@ void ble_service_send_telemetry(
         doc["pwm"] = pwm;
     }
 
-#if defined(USE_FAN_CONFIG)
-    doc["protection_locked"] = fan_protection_is_locked();
-#elif defined(USE_PUMP_CONFIG)
+#if defined(USE_PUMP_CONFIG)
     doc["protection_locked"] = pump.locked;
-#endif
-
-#if defined(USE_FAN_CONFIG)
-    // T07: report PWM and lock from the same synchronized snapshot.
+#elif defined(USE_FAN_CONFIG)
+    // T07: report PWM, lock, and sensor/temp state from the same synchronized snapshot.
     uint8_t t07Pwm = 0;
     bool t07Locked = true;
-    bool mpuReady = false, resetReady = false;
-    t07_fan_telemetry_snapshot(t07Pwm, t07Locked, mpuReady, resetReady);
+    bool mpuReady = false, resetReady = false, tempReady = false;
+    float snapTemp = 0.0f;
+    t07_fan_telemetry_snapshot(t07Pwm, t07Locked, mpuReady, resetReady, tempReady, snapTemp);
+    doc["temp"] = serialized(String(tempReady ? snapTemp : 0.0f, 1));
+    doc["temp_valid"] = tempReady;
     doc["mpu_valid"] = mpuReady;
     doc["reset_ready"] = resetReady;
     doc["local_authority"] = true;

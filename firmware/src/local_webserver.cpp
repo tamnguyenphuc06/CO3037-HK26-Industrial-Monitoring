@@ -16,12 +16,14 @@
 #endif
 
 #if defined(USE_FAN_CONFIG)
+#include "config_fan.h"
 bool fan_protection_is_locked();
 bool t07_fan_start_ready();
 bool t07_fan_reset_ready();
 bool fan_protection_lock();  // T07: existing firmware driver
 bool fan_protection_reset(); // T07: existing firmware driver
 void t07_fan_snapshot(uint8_t& pwm, bool& locked);  // T07
+void t07_fan_telemetry_snapshot(uint8_t&, bool&, bool&, bool&, bool&, float&);
 #endif
 
 // Optional local file, excluded from Git. Without it the node runs SoftAP only.
@@ -226,9 +228,18 @@ void handleStatus() {
     doc["uptime_ms"] = millis();
     doc["ble_connected"] = ble_is_connected();
 #if defined(USE_FAN_CONFIG)
+    uint8_t fanSnapPwm = 0;
+    bool fanSnapLocked = true;
+    bool fanMpuReady = false, fanResetReady = false, fanTempValid = false;
+    float fanSnapTemp = 0.0f;
+    t07_fan_telemetry_snapshot(fanSnapPwm, fanSnapLocked, fanMpuReady,
+                               fanResetReady, fanTempValid, fanSnapTemp);
     doc["relay"] = relay_get_state() ? 1 : 0;
-    doc["protection_locked"] = fan_protection_is_locked();
+    doc["protection_locked"] = fanSnapLocked;
     doc["protection_service"] = "LOCAL";
+    doc["protection_temperature_valid"] = fanTempValid;
+    doc["protection_trip_temp_c"] = FAN_TRIP_TEMP_C;
+    doc["protection_reset_temp_c"] = FAN_RESET_TEMP_C;
 #elif defined(USE_PUMP_CONFIG)
     const PumpProtectionSnapshot protection = pump_protection_snapshot();
     // Use one mutex-protected snapshot for PUMP relay and protection status.
@@ -280,8 +291,8 @@ void handleStatus() {
         doc["local_reset_reason"] = "Waiting for fresh real sensor data";
     } else {
 #if defined(USE_FAN_CONFIG) && (T07_LOCAL_CONTROL_ACTIVE || T07_FAN_WEB_CONTROL)
-        doc["local_start_reason"] = localStartReady() ? "Ready" : "Requires unlocked FAN and fresh MPU data";
-        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked FAN, PWM 0 and confident Idle with valid MPU";
+        doc["local_start_reason"] = localStartReady() ? "Ready" : "Requires unlocked FAN, valid MPU/DS18B20 and temp < trip threshold";
+        doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked FAN, PWM 0, valid MPU/DS18B20, temp <= reset threshold and confident Idle";
 #elif defined(USE_PUMP_CONFIG)
         doc["local_start_reason"] = localStartReady() ? "Ready" : "PUMP locked or temperature unavailable";
         doc["local_reset_reason"] = localResetReady() ? "Ready" : "Requires locked PUMP, relay OFF and valid temperature <= reset threshold";
@@ -294,12 +305,9 @@ void handleStatus() {
     if (pwmGetter) doc["pwm"] = pwmGetter();
     else doc["pwm"] = nullptr;
 #if defined(USE_FAN_CONFIG)
-    // T07: pair the actual PWM with its matching lock state.
-    uint8_t snapshotPwm = 0;
-    bool snapshotLocked = true;
-    t07_fan_snapshot(snapshotPwm, snapshotLocked);
-    doc["pwm"] = snapshotPwm;
-    doc["protection_locked"] = snapshotLocked;
+    // T07: pair the actual PWM with its matching lock state from the same snapshot.
+    doc["pwm"] = fanSnapPwm;
+    doc["protection_locked"] = fanSnapLocked;
 #endif
     const bool sensorFresh = hasData &&
         (uint32_t)(millis() - latestAt) <= SENSOR_FRESH_MS;
@@ -316,8 +324,8 @@ void handleStatus() {
         ? static_cast<int>(latest.status & SENSOR_ERR_DS18B20) : -1;
     doc["accel_supported"] = false;
 #else
-    doc["sensor_ok"] = hasData && sensorFresh && !latest.is_mock && !(latest.status & SENSOR_ERR_MPU);
-    doc["sensor_error"] = hasData ? static_cast<int>(latest.status & SENSOR_ERR_MPU) : -1;
+    doc["sensor_ok"] = hasData && sensorFresh && !latest.is_mock && (latest.status == SENSOR_OK);
+    doc["sensor_error"] = hasData ? static_cast<int>(latest.status) : -1;
     doc["accel_supported"] = true;
 #endif
     doc["sensor_mock"] = hasData && latest.is_mock;
@@ -419,8 +427,8 @@ void handlePwm() {
     // authority and the device-side interlock.
     if (value > 0 && !localStartReady()) {
 #if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-        Serial.println("[HTTP RX] FAN PWM START rejected: ESP32 device/sensor gate");
-        replyError(409, "FAN START requires unlocked device and fresh MPU data");
+        Serial.println("[HTTP RX] FAN PWM START rejected: ESP32 device/sensor/thermal gate");
+        replyError(409, "FAN START requires unlocked device, valid MPU/DS18B20 and safe temperature");
 #else
         replyError(409, standaloneAuthority ? "FAN locked or sensor safety condition not met" : LOCAL_START_BLOCK_REASON);
 #endif
@@ -472,8 +480,8 @@ void handleReset() {
 #endif
     if (!localResetReady()) {
 #if defined(USE_FAN_CONFIG) && T07_FAN_WEB_CONTROL
-        Serial.println("[HTTP RX] FAN RESET rejected: ESP32 device/sensor gate");
-        replyError(409, "FAN RESET requires locked FAN, PWM 0, valid MPU and confident Idle");
+        Serial.println("[HTTP RX] FAN RESET rejected: ESP32 device/sensor/thermal gate");
+        replyError(409, "FAN RESET requires locked FAN, PWM 0, valid MPU/DS18B20, temp <= reset threshold and confident Idle");
 #else
         replyError(409, "Local reset safety conditions not met");
 #endif
@@ -743,8 +751,8 @@ function updateProtection(device,s){
   const cloud=typeof s.cloud_protection_phase==='string'?s.cloud_protection_phase:'N/A';
   $(device+'Protection').textContent=lock; $(device+'Protection').closest('.protection').classList.toggle('locked',s.protection_locked===true);
   const httpMode=s.local_control_mode==='STOP_ONLY'?' · HTTP: STOP ONLY':s.local_control_mode==='LOCAL_ONLY'?' · HTTP: LOCAL ONLY':s.local_control_mode==='WEB_AND_BLE'?' · HTTP: WEB + BLE':'';
-  const pumpThermal=device==='pump'?(s.protection_temperature_valid===true?' · Trip ≥ '+fmt(s.protection_trip_temp_c,1)+' °C · Reset ≤ '+fmt(s.protection_reset_temp_c,1)+' °C':' · Waiting for valid DS18B20 temperature'):'';
-  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+httpMode+pumpThermal;
+  const thermalInfo=typeof s.protection_trip_temp_c==='number'?(s.protection_temperature_valid===true?' · Trip ≥ '+fmt(s.protection_trip_temp_c,1)+' °C · Reset ≤ '+fmt(s.protection_reset_temp_c,1)+' °C':' · Waiting for valid DS18B20 temperature'):'';
+  $(device+'ProtectionDetails').textContent='Local state · Request: '+request+' · Device: '+lock+' · Alarm: '+alarm+' · BLE: '+(s.ble_connected?'CONNECTED':'DISCONNECTED')+' · Cloud: '+cloud+httpMode+thermalInfo;
   const reset=$(device+'Reset');
   reset.disabled=nodes[device].busy||!nodes[device].online||s.local_reset_enabled!==true;
   reset.textContent=reset.disabled?'RESET · WAIT':'RESET';
@@ -798,7 +806,7 @@ function updateDevice(s){
   n.status=s;
 }
 function pushSample(device,s){
-  if(s.sensor_available&&s.sensor_fresh&&s.sensor_ok&&[s.ax,s.ay,s.az].every(Number.isFinite)){
+  if(s.sensor_available&&s.sensor_fresh&&[s.ax,s.ay,s.az].every(Number.isFinite)){
     history[device].push({t:Date.now(),v:[s.ax,s.ay,s.az]});if(history[device].length>60)history[device].shift();
   }
   drawChart(device);
