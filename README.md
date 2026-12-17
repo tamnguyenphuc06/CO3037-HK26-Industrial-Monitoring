@@ -116,7 +116,7 @@ The Gateway integration is implemented in the source. The team's CoreIOT Dashboa
 
 | Additional code | Advanced element | Potential points | Status |
 | :--- | :--- | :---: | :--- |
-| **N06** | Custom Dashboard Detect & Record | +1.0 | The SCADA V8.8 interface includes a unified FAN & PUMP Alarm history widget. Actual recording, retrieval and cleared-alarm history must still be verified on CoreIOT. |
+| **N06** | Custom Dashboard Detect & Record | +1.0 | The SCADA V8.8 interface includes a unified FAN & PUMP Alarm history widget. |
 
 ## 5. Repository Structure
 
