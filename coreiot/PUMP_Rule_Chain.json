@@ -1,0 +1,457 @@
+{
+  "ruleChain": {
+    "name": "PUMP_Industrial_Monitoring_Final",
+    "type": "CORE",
+    "firstRuleNodeId": null,
+    "root": false,
+    "debugMode": false,
+    "configuration": null,
+    "additionalInfo": {
+      "description": "PUMP protection: startup reconciliation, strict reset ACK compatible with Gateway V1, error logging. Import separately and verify on CoreIOT before enabling physical load."
+    }
+  },
+  "metadata": {
+    "version": 2,
+    "firstNodeIndex": 9,
+    "nodes": [
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "PUMP_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_PUMP_NODE\") return false;\nreturn msg.temp_valid === true && typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp >= 45 && msg.temp <= 125;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Valid PUMP temperature >=45 C. High-temperature event has priority over reset ACK.",
+          "layoutX": 280,
+          "layoutY": 120
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
+        "name": "PUMP_Create_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "severity": "WARNING",
+          "alarmType": "PUMP_HIGH_TEMPERATURE",
+          "propagate": false,
+          "scriptLang": "TBEL",
+          "relationTypes": [],
+          "dynamicSeverity": false,
+          "propagateToOwner": false,
+          "propagateToTenant": false,
+          "alarmDetailsBuildJs": "var details = {};\nif (metadata.prevAlarmDetails) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    delete metadata.prevAlarmDetails;\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "useMessageAlarmData": false,
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "overwriteAlarmDetails": false
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 520,
+          "layoutY": 120
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "PUMP_Temperature_Normal",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_PUMP_NODE\") return false;\nreturn msg.pump_reset_ack === undefined && msg.temp_valid === true && typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40 && msg.protection_locked === true && msg.relay === 0;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Only ordinary cool locked telemetry with numeric relay=0 can enter Clear Alarm; never an ACK.",
+          "layoutX": 280,
+          "layoutY": 315
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "PUMP_Clear_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "var details = {};\nif (metadata.prevAlarmDetails) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    delete metadata.prevAlarmDetails;\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "alarmType": "PUMP_HIGH_TEMPERATURE"
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 520,
+          "layoutY": 315
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "PUMP_Build_Protection_RPC",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_PUMP_NODE\") throw new Error(\"PUMP_ONLY\");\nreturn {msg: {method: \"setPumpProtection\", params: {locked: true}}, metadata: metadata, msgType: \"RPC_CALL_FROM_SERVER_TO_DEVICE\"};\n",
+          "tbelScript": "\nreturn {\n    msg: {\n        method: \"setPumpProtection\",\n        params: {\n            locked: true\n        }\n    },\n    metadata: metadata,\n    msgType: \"RPC_CALL_FROM_SERVER_TO_DEVICE\"\n};\n"
+        },
+        "additionalInfo": {
+          "description": "Build lock RPC; requires matching Gateway and firmware implementation.",
+          "layoutX": 760,
+          "layoutY": 30
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
+        "name": "PUMP_RPC_Protection",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "timeoutInSeconds": 10
+        },
+        "additionalInfo": {
+          "description": "Send lock RPC on Alarm Created. RPC failure is logged; automatic retry/reconnect reconciliation must be implemented in Gateway.",
+          "layoutX": 1030,
+          "layoutY": 30
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "PUMP_Record_Lock_Request",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_PUMP_NODE\") { throw new Error(\"PUMP_ONLY\"); }\nif (msgType !== \"ALARM\" && msgType !== \"POST_TELEMETRY_REQUEST\") { throw new Error(\"UNEXPECTED_MESSAGE_TYPE\"); }\nreturn {msg: {protection_requested: true, protection_phase: \"LOCK_REQUESTED\", protection_reason: \"PUMP_HIGH_TEMPERATURE\", protection_request_reason: \"PUMP_HIGH_TEMPERATURE\", protection_alarm_active: true}, metadata: metadata, msgType: \"POST_ATTRIBUTES_REQUEST\"};",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Persist requested lock on Created/Updated; does not confirm physical stop.",
+          "layoutX": 760,
+          "layoutY": 175
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.telemetry.TbMsgAttributesNode",
+        "name": "PUMP_Save_Protection_Request",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 3,
+        "configuration": {
+          "processingSettings": {
+            "type": "ON_EVERY_MESSAGE"
+          },
+          "scope": "SERVER_SCOPE",
+          "notifyDevice": false,
+          "sendAttributesUpdatedNotification": false,
+          "updateAttributesOnlyOnValueChange": true
+        },
+        "additionalInfo": {
+          "description": "Save authoritative server attributes for reset context.",
+          "layoutX": 1310,
+          "layoutY": 275
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "PUMP_Record_Alarm_Cleared",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_PUMP_NODE\") throw new Error(\"PUMP_ONLY\");\nif (msgType === \"POST_TELEMETRY_REQUEST\") {\n    if (!(msg.pump_reset_ack === undefined && msg.temp_valid === true && typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40 && msg.protection_locked === true && msg.relay === 0)) throw new Error(\"UNSAFE_WAIT_RESET\");\n} else if (msgType !== \"ALARM\") {\n    throw new Error(\"UNEXPECTED_MESSAGE_TYPE\");\n}\nreturn {msg: {protection_requested: true, protection_phase: \"WAIT_RESET\",\n    protection_alarm_active: false, protection_reason: \"PUMP_WAIT_RESET\"},\n    metadata: metadata, msgType: \"POST_ATTRIBUTES_REQUEST\"};\n",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Cleared or False (no active alarm); stays locked, never sends reset or ON. ALARM path follows validated cool input.",
+          "layoutX": 760,
+          "layoutY": 315
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbMsgTypeSwitchNode",
+        "name": "message type switch",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "version": 0
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 40,
+          "layoutY": 320
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbLogNode",
+        "name": "PUMP_Protection_Failure_Log",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return \"[PUMP] Protection failure or invalid ACK: \" + JSON.stringify(msg) + \" | metadata: \" + JSON.stringify(metadata);",
+          "tbelScript": "return '\\nIncoming message:\\n' + JSON.stringify(msg) + '\\nIncoming metadata:\\n' + JSON.stringify(metadata);"
+        },
+        "additionalInfo": {
+          "description": "Log failed lock RPC or rejected/missing Reset context. Never unlock on failure.",
+          "layoutX": 1306,
+          "layoutY": 625
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.telemetry.TbMsgAttributesNode",
+        "name": "PUMP_Save_Shared_Protection",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 3,
+        "configuration": {
+          "processingSettings": {
+            "type": "ON_EVERY_MESSAGE"
+          },
+          "scope": "SHARED_SCOPE",
+          "notifyDevice": true,
+          "sendAttributesUpdatedNotification": false,
+          "updateAttributesOnlyOnValueChange": true
+        },
+        "additionalInfo": {
+          "description": "Mirror server attributes to shared scope and notify Gateway.",
+          "layoutX": 1580,
+          "layoutY": 275
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "PUMP_Reset_Confirmed_Filter",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_PUMP_NODE\") return false;\nif (msg.pump_reset_ack !== true || msg.protection_locked !== false || msg.relay !== 0) return false;\n// Gateway V1 checks temperature before sending a sparse ACK. If included, validate it too.\nif (msg.temp_valid !== undefined && msg.temp_valid !== true) return false;\nif (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40)) return false;\nreturn true;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Gateway V1 sparse ACK accepted. Strict Boolean and numeric relay checks; optional temperature fields must be valid.",
+          "layoutX": 276,
+          "layoutY": 440
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "PUMP_Set_Normal",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_PUMP_NODE\" ||\n    msg.pump_reset_ack !== true || msg.protection_locked !== false || msg.relay !== 0 ||\n    !(metadata.ss_protection_requested === true || metadata.ss_protection_requested === \"true\") ||\n    metadata.ss_protection_phase !== \"WAIT_RESET\" ||\n    !(metadata.ss_protection_alarm_active === false || metadata.ss_protection_alarm_active === \"false\") ||\n    (msg.temp_valid !== undefined && msg.temp_valid !== true) ||\n    (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40))) {\n    throw new Error(\"RESET_NOT_VERIFIED\");\n}\nreturn {msg: {protection_requested: false, protection_phase: \"NORMAL\", protection_alarm_active: false,\n    protection_reason: \"\", protection_reset_pending: false, protection_reset_status: \"CONFIRMED\"},\n    metadata: metadata, msgType: \"POST_ATTRIBUTES_REQUEST\"};\n",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Only validated ACK changes server/shared state to NORMAL; no RPC or automatic start.",
+          "layoutX": 1026,
+          "layoutY": 440
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.metadata.TbGetAttributesNode",
+        "name": "PUMP_Load_Confirm_Context",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 1,
+        "configuration": {
+          "tellFailureIfAbsent": true,
+          "fetchTo": "METADATA",
+          "clientAttributeNames": [],
+          "sharedAttributeNames": [],
+          "serverAttributeNames": [
+            "protection_requested",
+            "protection_phase",
+            "protection_alarm_active"
+          ],
+          "latestTsKeyNames": [],
+          "getLatestValueWithTs": false
+        },
+        "additionalInfo": {
+          "description": "Load server protection state for the originating device.",
+          "layoutX": 516,
+          "layoutY": 440
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "PUMP_Validate_Reset_Confirmation",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_PUMP_NODE\") return false;\nif (msg.pump_reset_ack !== true || msg.protection_locked !== false || msg.relay !== 0) return false;\n// Gateway V1 checks temperature before sending a sparse ACK. If included, validate it too.\nif (msg.temp_valid !== undefined && msg.temp_valid !== true) return false;\nif (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40)) return false;\nreturn (metadata.ss_protection_requested === true || metadata.ss_protection_requested === \"true\")\n    && metadata.ss_protection_phase === \"WAIT_RESET\"\n    && (metadata.ss_protection_alarm_active === false || metadata.ss_protection_alarm_active === \"false\");\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Require previous server WAIT_RESET and cleared alarm; no coercion of relay or ACK.",
+          "layoutX": 756,
+          "layoutY": 440
+        }
+      }
+    ],
+    "connections": [
+      {
+        "fromIndex": 0,
+        "toIndex": 1,
+        "type": "True"
+      },
+      {
+        "fromIndex": 0,
+        "toIndex": 12,
+        "type": "False"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 4,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 6,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 6,
+        "type": "Updated"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 2,
+        "toIndex": 3,
+        "type": "True"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 8,
+        "type": "Cleared"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 8,
+        "type": "False"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 4,
+        "toIndex": 5,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 5,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 6,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 11,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 8,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 9,
+        "toIndex": 0,
+        "type": "Post telemetry"
+      },
+      {
+        "fromIndex": 11,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 2,
+        "type": "False"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 14,
+        "type": "True"
+      },
+      {
+        "fromIndex": 13,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 14,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 14,
+        "toIndex": 15,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 15,
+        "toIndex": 10,
+        "type": "False"
+      },
+      {
+        "fromIndex": 15,
+        "toIndex": 13,
+        "type": "True"
+      }
+    ],
+    "ruleChainConnections": null
+  }
+}

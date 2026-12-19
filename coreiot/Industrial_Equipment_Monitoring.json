@@ -1,0 +1,1293 @@
+{
+  "title": "Industrial Equipment Monitoring",
+  "name": "Industrial Equipment Monitoring",
+  "image": null,
+  "mobileHide": false,
+  "mobileOrder": null,
+  "configuration": {
+    "description": "V8.5 layout retained; guarded FAN and PUMP controls, fresh telemetry checks and explicit PUMP temperature validity. Legacy FAN detail retained. V8.8: FAN acceleration full width, PUMP acceleration removed, combined read-only alarm history.",
+    "widgets": {
+      "83301f82-e65b-4402-8c88-955c03beca47": {
+        "id": "83301f82-e65b-4402-8c88-955c03beca47",
+        "typeFullFqn": "system.cards.markdown_card",
+        "type": "latest",
+        "config": {
+          "datasources": [
+            {
+              "type": "device",
+              "name": "",
+              "deviceId": "075131b0-e434-11f1-8cd8-29dc599bec29",
+              "dataKeys": [
+                {
+                  "name": "temp",
+                  "label": "temp",
+                  "type": "timeseries",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_phase",
+                  "label": "protection_phase",
+                  "type": "attribute",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_locked",
+                  "label": "protection_locked",
+                  "type": "timeseries",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_requested",
+                  "label": "protection_requested",
+                  "type": "attribute",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_alarm_active",
+                  "label": "protection_alarm_active",
+                  "type": "attribute",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "ble_connected",
+                  "label": "ble_connected",
+                  "type": "attribute",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "pwm",
+                  "label": "pwm",
+                  "type": "timeseries",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "ai",
+                  "label": "ai",
+                  "type": "timeseries",
+                  "color": "#2563EB",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "#FFFFFF",
+          "color": "#172B41",
+          "padding": "0px",
+          "settings": {
+            "useMarkdownTextFunction": true,
+            "markdownTextPattern": "",
+            "markdownTextFunction": "const wctx=(typeof ctx!=='undefined'&&ctx)?ctx:{};\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nconst v=data&&data.length&&data[0]?data[0]:{};\nconst display=k=>{const r=read(k);return r?r[1]:v[k];};\nconst dp=display('protection_phase');\nconst p=['NORMAL','WAIT_RESET','LOCK_REQUESTED','LOCKED'].includes(dp)?dp:'N/A';\nconst dl=b(display('protection_locked')),dr=b(display('protection_requested')),da=b(display('protection_alarm_active')),dc=b(display('ble_connected')),dt=n(display('temp')),dw=n(display('pwm')),dy=b(display('relay')),dv=b(display('temp_valid'));\nconst word=(x,y,z)=>x===true?y:x===false?z:'N/A';\nconst mismatch=(dr!==null&&dl!==null&&dr!==dl)||(p==='NORMAL'&&(dr===true||da===true))||(p==='WAIT_RESET'&&(dr===false||da===true));\nconst live=fanLive;\nconst busy=!!wctx.__scadaFanCommandBusy;\nconst ready=fanReady&&!busy;\nconst can=fanCan&&!busy;\nconst phaseStyle=dc!==true||!live?'muted':mismatch?'warning':normal?'ok':p==='N/A'?'muted':'warning';\nconst shownPhase=p==='N/A'?'NO DATA':p;\nconst head=(name,icon,subtitle)=>`<div class=\"head\"><div class=\"device-icon\">${icon}</div><div><div class=\"device-name\">${name}</div><div class=\"subtitle\">${subtitle}</div></div><span class=\"phase ${phaseStyle}\">${dc!==true?'OFFLINE':!live?'STALE':mismatch?'SYNC WAIT':shownPhase}</span></div>`;\nconst ai=({'-1':'Unknown','0':'Idle','1':'Low speed','2':'Normal'})[String(display('ai'))]||'N/A';\nconst duty=dw===null?0:Math.max(0,Math.min(255,Math.round(dw)));\nconst note=dc!==true?'Offline · last reported values.':!live?'Telemetry stale · controls blocked.':busy?'Command in progress.':mismatch?'Waiting for Cloud/device synchronization.':ready?'Reset available · motor remains stopped.':can?'Adjust PWM and press Apply.':'Control blocked · check protection and temperature.';\nreturn `<div class=\"sc-panel fan\">${head('FAN','F','Industrial Fan Unit')}<div class=\"hero-grid\"><div class=\"hero-box\"><div class=\"hero-label\">TEMPERATURE · LAST REPORTED</div><div class=\"hero-value\">${dt===null||dt===0?'N/A':dt.toFixed(1)+' °C'}</div></div><div class=\"hero-box\"><div class=\"hero-label\">TinyML · LAST REPORTED</div><div class=\"hero-value\">${ai}</div></div></div><div class=\"status\"><strong>PROTECTION · ${p}</strong><span>${note} Request: ${word(dr,'REQUESTED','NONE')} · Device: ${word(dl,'LOCKED','UNLOCKED')} · Alarm: ${word(da,'ACTIVE','INACTIVE')} · BLE: ${word(dc,'CONNECTED','DISCONNECTED')}</span></div><div class=\"controls\"><div class=\"control-left\"><span class=\"control-label\">PWM</span><input id=\"fanPwmSlider\" aria-label=\"PWM setpoint\" type=\"range\" min=\"0\" max=\"255\" step=\"1\" value=\"${duty}\" ${can?'':'disabled'}><span class=\"end\">${dw===null?'N/A':dw+' / 255'}</span></div><div ${can?'id=\"applyFanPwm\" role=\"button\"':'aria-disabled=\"true\"'} class=\"btn ${can?'':'inactive'}\">APPLY</div><div ${ready?'id=\"resetFan\" role=\"button\"':'aria-disabled=\"true\"'} class=\"btn ${ready?'':'inactive'}\">RESET · ${ready?'READY':'WAIT'}</div></div><div class=\"foot\">${note}</div></div>`;",
+            "applyDefaultMarkdownStyle": false,
+            "markdownCss": ".sc-panel{box-sizing:border-box;width:100%;height:100%;min-height:clamp(216px,15vw,380px);display:flex;flex-direction:column;gap:clamp(7px,.65vw,14px);padding:clamp(10px,.85vw,20px);background:#fff;color:#13283f;font-family:Roboto,Arial,sans-serif;line-height:1.25;--accent:#2563eb;--deep:#1946a4;--tint:#edf4ff;--edge:#cadbf7;--ink:#173e89;container-type:inline-size}\n.sc-panel.pump{--accent:#0d9488;--deep:#09665f;--tint:#e8f7f3;--edge:#bfe5db;--ink:#095e56}\n.sc-panel *{box-sizing:border-box}\n.sc-panel .head{display:flex;align-items:center;gap:12px;padding:clamp(8px,1.25cqw,16px);background:linear-gradient(108deg,var(--deep),var(--accent));color:#fff;border-radius:10px;min-height:46px;flex-shrink:0}\n.sc-panel .device-icon{width:clamp(30px,5cqw,50px);height:clamp(30px,5cqw,50px);display:grid;place-items:center;border:1px solid #ffffff65;background:#ffffff20;color:#fff;border-radius:9px;font-size:clamp(18px,2.7cqw,28px);font-weight:800;flex:none}\n.sc-panel .device-name{font-size:clamp(18px,2.65cqw,28px);font-weight:800;letter-spacing:.5px;line-height:1.05}.sc-panel .subtitle{font-size:clamp(11px,1.5cqw,17px);color:#e7f0ff;margin-top:3px}.sc-panel .phase{margin-left:auto;border-radius:7px;padding:7px 12px;font-size:clamp(11px,1.6cqw,17px);font-weight:800;white-space:nowrap}.sc-panel .phase.warning{color:#92400e;background:#ffedd5}.sc-panel .phase.ok{color:#065f46;background:#d1fae5}.sc-panel .phase.muted{color:#334155;background:#e2e8f0}\n.sc-panel .hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(8px,1.4cqw,16px);flex:1 1 auto;min-height:60px}.sc-panel .hero-box{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:clamp(8px,1.5cqw,18px);background:var(--tint);border:1px solid var(--edge);border-left:4px solid var(--accent);border-radius:9px}.sc-panel .hero-label{font-size:clamp(10px,1.5cqw,17px);font-weight:750;color:var(--ink);letter-spacing:.35px}.sc-panel .hero-value{font-size:clamp(24px,4.0cqw,43px);font-weight:800;color:#13283f;line-height:1.13;margin-top:5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.sc-panel .status{border:1px solid #f2d1a5;border-left:4px solid #d97706;border-radius:8px;background:#fff7eb;color:#79420c;padding:clamp(7px,1.1cqw,13px);flex:none}.sc-panel .status strong{display:block;font-size:clamp(12px,1.8cqw,20px);font-weight:800}.sc-panel .status span{display:block;font-size:clamp(11px,1.45cqw,16px);line-height:1.35;margin-top:4px;overflow-wrap:anywhere}.sc-panel:has(.phase.ok) .status{border-color:#b9e3d0;border-left-color:#16a34a;background:#f0faf4;color:#17603b}.sc-panel:has(.phase.muted) .status{border-color:#dbe3ec;border-left-color:#94a3b8;background:#f5f7fa;color:#475569}\n.sc-panel .controls{display:flex;align-items:center;gap:clamp(6px,1.1cqw,12px);padding-top:clamp(6px,.8cqw,10px);border-top:1px solid #e2e8f0;flex:none}.sc-panel .control-left{display:flex;align-items:center;gap:clamp(6px,1.1cqw,12px);flex:1;min-width:0}.sc-panel .control-label{font-size:clamp(12px,1.7cqw,18px);font-weight:800;white-space:nowrap}.sc-panel input[type=range]{flex:1;min-width:35px;height:clamp(23px,3.3cqw,35px);accent-color:var(--accent);margin:0;cursor:pointer}.sc-panel input[type=range]:disabled{cursor:not-allowed;opacity:.6}.sc-panel .end{font-size:clamp(11px,1.6cqw,17px);color:#475569;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums}.sc-panel .btn{display:flex;align-items:center;justify-content:center;min-height:clamp(32px,4.4cqw,48px);border-radius:8px;background:var(--accent);color:white;padding:6px clamp(9px,1.6cqw,19px);font-size:clamp(11px,1.55cqw,17px);font-weight:800;cursor:pointer;white-space:nowrap;flex:none;box-shadow:0 2px 5px #14263d18}.sc-panel .btn.inactive{background:#e7edf4;color:#64748b;cursor:not-allowed;box-shadow:none}.sc-panel .btn:not(.inactive):hover{filter:brightness(.93)}\n.sc-panel .switch{display:flex;align-items:center;gap:10px;padding:4px 14px 4px 4px;min-width:clamp(90px,15cqw,160px);border-radius:28px;background:#e2e8f0;cursor:pointer;border:1px solid #cbd5e1;justify-content:space-between}.sc-panel .switch.on{background:#c9f2e3;border-color:#8dd5be;flex-direction:row-reverse;padding:4px 4px 4px 14px}.sc-panel .switch.inactive{cursor:not-allowed;opacity:.65}.sc-panel .knob{width:clamp(25px,4.2cqw,42px);height:clamp(25px,4.2cqw,42px);background:#fff;border-radius:50%;border:1px solid #cbd5e1;box-shadow:0 1px 4px #14263d16;flex:none}.sc-panel .switch.on .knob{background:#0d9488;border-color:#0d9488}.sc-panel .switch-label{font-size:clamp(12px,1.8cqw,18px);font-weight:800;color:#475569}.sc-panel .switch.on .switch-label{color:#09665f}.sc-panel .foot{font-size:clamp(11px,1.35cqw,15px);font-weight:500;color:#64748b;line-height:1.2;flex:none}\n@container (max-width:500px){.sc-panel .controls{flex-wrap:wrap}.sc-panel .control-left{flex-basis:100%}.sc-panel .btn{flex:1}.sc-panel .status span{font-size:11px}.sc-panel .hero-value{font-size:24px}}\n/* The status already includes the same note. Avoid redundant text. */\n.sc-panel .foot{display:none}.sc-panel{padding:clamp(8px,.68vw,17px);gap:clamp(6px,.5vw,12px)}\n@container (max-width:700px){.sc-panel .head{padding:6px 9px;min-height:42px;gap:8px}.sc-panel .device-icon{width:30px;height:30px;font-size:18px}.sc-panel .device-name{font-size:18px}.sc-panel .subtitle{font-size:11px;margin-top:2px}.sc-panel .hero-grid{min-height:52px}.sc-panel .hero-box{padding:6px 10px}.sc-panel .hero-label{font-size:10px}.sc-panel .hero-value{font-size:25px;margin-top:3px}.sc-panel .status{padding:5px 8px}.sc-panel .status strong{font-size:12px}.sc-panel .status span{font-size:11px;line-height:1.2;margin-top:3px}.sc-panel .controls{padding-top:5px}.sc-panel .btn{min-height:30px;padding:5px 9px}.sc-panel .knob{width:24px;height:24px}.sc-panel .switch{padding:3px 9px 3px 3px}.sc-panel .switch.on{padding:3px 3px 3px 9px}}\n.sc-panel .hero-grid{grid-template-rows:minmax(0,1fr)}.sc-panel .hero-box{padding-block:clamp(4px,.7cqw,12px)}.sc-panel .hero-value{font-size:clamp(23px,3.6cqw,40px);margin-top:3px}.sc-panel .head{padding-block:clamp(5px,.8cqw,12px)}.sc-panel .status{padding-block:clamp(5px,.75cqw,10px)}\n@container (max-width:700px){.sc-panel .hero-box{padding-block:4px}.sc-panel .hero-value{font-size:24px;margin-top:2px}.sc-panel .head{padding-block:5px}.sc-panel .status{padding-block:4px}}"
+          },
+          "title": "FAN | Integrated control",
+          "showTitleIcon": false,
+          "dropShadow": false,
+          "enableFullscreen": false,
+          "widgetStyle": {
+            "border": "1px solid #D7E1EC",
+            "borderLeft": "5px solid #2563EB",
+            "boxShadow": "0 2px 8px rgba(20,38,61,0.035)",
+            "overflow": "auto"
+          },
+          "showLegend": false,
+          "enableDataExport": false,
+          "borderRadius": "11px",
+          "margin": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "",
+          "actions": {
+            "elementClick": [
+              {
+                "id": "0c1f40ee-4992-49b0-9915-70446631fd40",
+                "name": "resetFan",
+                "icon": "restart_alt",
+                "type": "custom",
+                "customFunction": "const wctx=widgetContext;\nconst check=()=>{\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nreturn fanReady;\n};\nconst toast=(kind,msg)=>{if(typeof wctx.showToast==='function')wctx.showToast(kind,msg,5000,'top');else window.alert(msg);};\nif(wctx.__scadaFanCommandBusy){toast('warn','Command already in progress');return;}\nif(!check()){toast('warn','Command blocked: check live FAN state.');return;}\nif(!window.confirm('Reset FAN protection? Motor must remain stopped.'))return;\nif(!check()||wctx.__scadaFanCommandBusy){toast('warn','State changed; reset blocked.');return;}\nwctx.__scadaFanCommandBusy=true;\nconst finish=()=>{wctx.__scadaFanCommandBusy=false;};\ntry{wctx.http.post('/api/plugins/rpc/twoway/075131b0-e434-11f1-8cd8-29dc599bec29',{method:'resetFanProtection',params:{},timeout:10000,persistent:false}).subscribe({next:r=>{finish();if(r&&r.success===true&&r.protection_locked===false)toast('success','FAN Reset acknowledged; wait for NORMAL and live feedback.');else toast('warn','Not confirmed: '+(r&&r.error?r.error:'check telemetry'));},error:e=>{finish();toast('error','RPC failed: '+(e&&e.status?e.status:'check connection'));},complete:finish});}catch(e){finish();toast('error','RPC unavailable');}\n",
+                "customResources": []
+              },
+              {
+                "type": "custom",
+                "icon": "power_settings_new",
+                "id": "9c7ec5ab-b3ac-4dcb-b23d-33aaa455be35",
+                "name": "applyFanPwm",
+                "customResources": [],
+                "customFunction": "const wctx=widgetContext;\nconst check=()=>{\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nreturn fanCan;\n};\nconst toast=(kind,msg)=>{if(typeof wctx.showToast==='function')wctx.showToast(kind,msg,5000,'top');else window.alert(msg);};\nif(wctx.__scadaFanCommandBusy){toast('warn','Command already in progress');return;}\nif(!check()){toast('warn','Command blocked: check live FAN state.');return;}\nconst root=wctx.$container&&wctx.$container[0];\nconst el=root&&typeof root.querySelector==='function'?root.querySelector('#fanPwmSlider'):document.getElementById('fanPwmSlider');\nif(!el||el.disabled||typeof el.value!=='string'||el.value.trim()===''){toast('warn','PWM unavailable');return;}\nconst duty=Number(el.value);if(!Number.isInteger(duty)||duty<0||duty>255){toast('warn','Invalid PWM');return;}\nwctx.__scadaFanCommandBusy=true;\nconst finish=()=>{wctx.__scadaFanCommandBusy=false;};\ntry{wctx.http.post('/api/plugins/rpc/twoway/075131b0-e434-11f1-8cd8-29dc599bec29',{method:'setFanPWM',params:{pwm:duty},timeout:10000,persistent:false}).subscribe({next:r=>{finish();if(r&&r.success===true)toast('success','FAN command confirmed by Gateway; verify live feedback.');else toast('warn','Not confirmed: '+(r&&r.error?r.error:'check telemetry'));},error:e=>{finish();toast('error','RPC failed: '+(e&&e.status?e.status:'check connection'));},complete:finish});}catch(e){finish();toast('error','RPC unavailable');}\n"
+              }
+            ]
+          },
+          "configMode": "advanced",
+          "titleFont": {
+            "size": 13,
+            "sizeUnit": "px",
+            "family": "Roboto",
+            "weight": "600"
+          },
+          "titleColor": "#172B41",
+          "titleTooltip": "Last reported values; verify live device state."
+        },
+        "col": 0,
+        "row": 0,
+        "sizeX": 12,
+        "sizeY": 5
+      },
+      "e432a86d-50ae-47d5-8ab9-c81db6c53d4b": {
+        "id": "e432a86d-50ae-47d5-8ab9-c81db6c53d4b",
+        "typeFullFqn": "system.cards.markdown_card",
+        "type": "latest",
+        "config": {
+          "datasources": [
+            {
+              "type": "device",
+              "name": "",
+              "deviceId": "185ebbd0-e434-11f1-8cd8-29dc599bec29",
+              "dataKeys": [
+                {
+                  "name": "temp",
+                  "label": "temp",
+                  "type": "timeseries",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_phase",
+                  "label": "protection_phase",
+                  "type": "attribute",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_locked",
+                  "label": "protection_locked",
+                  "type": "timeseries",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_requested",
+                  "label": "protection_requested",
+                  "type": "attribute",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "protection_alarm_active",
+                  "label": "protection_alarm_active",
+                  "type": "attribute",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "ble_connected",
+                  "label": "ble_connected",
+                  "type": "attribute",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "relay",
+                  "label": "relay",
+                  "type": "timeseries",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                },
+                {
+                  "name": "temp_valid",
+                  "label": "temp_valid",
+                  "type": "timeseries",
+                  "color": "#0D9488",
+                  "settings": {},
+                  "aggregationType": "NONE"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "#FFFFFF",
+          "color": "#172B41",
+          "padding": "0px",
+          "settings": {
+            "useMarkdownTextFunction": true,
+            "markdownTextPattern": "",
+            "markdownTextFunction": "const wctx=(typeof ctx!=='undefined'&&ctx)?ctx:{};\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nconst v=data&&data.length&&data[0]?data[0]:{};\nconst display=k=>{const r=read(k);return r?r[1]:v[k];};\nconst dp=display('protection_phase');\nconst p=['NORMAL','WAIT_RESET','LOCK_REQUESTED','LOCKED'].includes(dp)?dp:'N/A';\nconst dl=b(display('protection_locked')),dr=b(display('protection_requested')),da=b(display('protection_alarm_active')),dc=b(display('ble_connected')),dt=n(display('temp')),dw=n(display('pwm')),dy=b(display('relay')),dv=b(display('temp_valid'));\nconst word=(x,y,z)=>x===true?y:x===false?z:'N/A';\nconst mismatch=(dr!==null&&dl!==null&&dr!==dl)||(p==='NORMAL'&&(dr===true||da===true))||(p==='WAIT_RESET'&&(dr===false||da===true));\nconst live=pumpLive;\nconst busy=!!wctx.__scadaPumpCommandBusy;\nconst ready=pumpReady&&!busy;\nconst can=(pumpCanOn||pumpCanOff)&&!busy;\nconst phaseStyle=dc!==true||!live?'muted':mismatch?'warning':normal&&tempValid===true?'ok':p==='N/A'?'muted':'warning';\nconst shownPhase=p==='N/A'?'NO DATA':p;\nconst head=(name,icon,subtitle)=>`<div class=\"head\"><div class=\"device-icon\">${icon}</div><div><div class=\"device-name\">${name}</div><div class=\"subtitle\">${subtitle}</div></div><span class=\"phase ${phaseStyle}\">${dc!==true?'OFFLINE':!live?'STALE':mismatch?'SYNC WAIT':shownPhase}</span></div>`;\nconst canReset=ready;\nconst next=dy===true?'pumpOff':'pumpOn';\nconst status=dy===null?'N/A':dy===true?'ON':'OFF';\nconst note=dc!==true?'Offline · last reported values.':busy?'Command in progress.':!live?'Telemetry stale · ON/RESET blocked.':dv!==true?'Temperature invalid · ON/RESET blocked.':mismatch?'Waiting for Cloud/device synchronization.':ready?'Reset available · pump remains OFF.':pumpCanOn||pumpCanOff?'Power control available.':'ON blocked · check protection.';\nconst toggle=`<div ${can?`id=\"${next}\" role=\"switch\" aria-checked=\"${dy===true}\"`:'aria-disabled=\"true\"'} class=\"switch ${dy===null?'unknown':dy?'on':'off'} ${can?'':'inactive'}\"><span class=\"knob\"></span><span class=\"switch-label\">${status}</span></div>`;\nconst resetBtn=`<div ${canReset?'id=\"pumpReset\" role=\"button\"':'aria-disabled=\"true\"'} class=\"btn ${canReset?'':'inactive'}\">${canReset?'RESET':'RESET · WAIT'}</div>`;\nreturn `<div class=\"sc-panel pump\">${head('PUMP','P','Industrial Pump Unit')}<div class=\"hero-grid\"><div class=\"hero-box\"><div class=\"hero-label\">TEMPERATURE · LAST REPORTED</div><div class=\"hero-value\">${dv!==true?'N/A':dt===null?'N/A':dt.toFixed(1)+' °C'}</div></div><div class=\"hero-box\"><div class=\"hero-label\">RELAY · LAST REPORTED</div><div class=\"hero-value\">${status}</div></div></div><div class=\"status\"><strong>PROTECTION · ${p==='N/A'?'NO DATA':p}</strong><span>${note} Device lock: ${word(dl,'LOCKED','UNLOCKED')} · Alarm: ${word(da,'ACTIVE','INACTIVE')} · BLE: ${word(dc,'CONNECTED','DISCONNECTED')}</span></div><div class=\"controls\"><div class=\"control-left\"><span class=\"control-label\">Pump power</span>${toggle}</div>${resetBtn}</div><div class=\"foot\">${note}</div></div>`;",
+            "applyDefaultMarkdownStyle": false,
+            "markdownCss": ".sc-panel{box-sizing:border-box;width:100%;height:100%;min-height:clamp(216px,15vw,380px);display:flex;flex-direction:column;gap:clamp(7px,.65vw,14px);padding:clamp(10px,.85vw,20px);background:#fff;color:#13283f;font-family:Roboto,Arial,sans-serif;line-height:1.25;--accent:#2563eb;--deep:#1946a4;--tint:#edf4ff;--edge:#cadbf7;--ink:#173e89;container-type:inline-size}\n.sc-panel.pump{--accent:#0d9488;--deep:#09665f;--tint:#e8f7f3;--edge:#bfe5db;--ink:#095e56}\n.sc-panel *{box-sizing:border-box}\n.sc-panel .head{display:flex;align-items:center;gap:12px;padding:clamp(8px,1.25cqw,16px);background:linear-gradient(108deg,var(--deep),var(--accent));color:#fff;border-radius:10px;min-height:46px;flex-shrink:0}\n.sc-panel .device-icon{width:clamp(30px,5cqw,50px);height:clamp(30px,5cqw,50px);display:grid;place-items:center;border:1px solid #ffffff65;background:#ffffff20;color:#fff;border-radius:9px;font-size:clamp(18px,2.7cqw,28px);font-weight:800;flex:none}\n.sc-panel .device-name{font-size:clamp(18px,2.65cqw,28px);font-weight:800;letter-spacing:.5px;line-height:1.05}.sc-panel .subtitle{font-size:clamp(11px,1.5cqw,17px);color:#e7f0ff;margin-top:3px}.sc-panel .phase{margin-left:auto;border-radius:7px;padding:7px 12px;font-size:clamp(11px,1.6cqw,17px);font-weight:800;white-space:nowrap}.sc-panel .phase.warning{color:#92400e;background:#ffedd5}.sc-panel .phase.ok{color:#065f46;background:#d1fae5}.sc-panel .phase.muted{color:#334155;background:#e2e8f0}\n.sc-panel .hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(8px,1.4cqw,16px);flex:1 1 auto;min-height:60px}.sc-panel .hero-box{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:clamp(8px,1.5cqw,18px);background:var(--tint);border:1px solid var(--edge);border-left:4px solid var(--accent);border-radius:9px}.sc-panel .hero-label{font-size:clamp(10px,1.5cqw,17px);font-weight:750;color:var(--ink);letter-spacing:.35px}.sc-panel .hero-value{font-size:clamp(24px,4.0cqw,43px);font-weight:800;color:#13283f;line-height:1.13;margin-top:5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.sc-panel .status{border:1px solid #f2d1a5;border-left:4px solid #d97706;border-radius:8px;background:#fff7eb;color:#79420c;padding:clamp(7px,1.1cqw,13px);flex:none}.sc-panel .status strong{display:block;font-size:clamp(12px,1.8cqw,20px);font-weight:800}.sc-panel .status span{display:block;font-size:clamp(11px,1.45cqw,16px);line-height:1.35;margin-top:4px;overflow-wrap:anywhere}.sc-panel:has(.phase.ok) .status{border-color:#b9e3d0;border-left-color:#16a34a;background:#f0faf4;color:#17603b}.sc-panel:has(.phase.muted) .status{border-color:#dbe3ec;border-left-color:#94a3b8;background:#f5f7fa;color:#475569}\n.sc-panel .controls{display:flex;align-items:center;gap:clamp(6px,1.1cqw,12px);padding-top:clamp(6px,.8cqw,10px);border-top:1px solid #e2e8f0;flex:none}.sc-panel .control-left{display:flex;align-items:center;gap:clamp(6px,1.1cqw,12px);flex:1;min-width:0}.sc-panel .control-label{font-size:clamp(12px,1.7cqw,18px);font-weight:800;white-space:nowrap}.sc-panel input[type=range]{flex:1;min-width:35px;height:clamp(23px,3.3cqw,35px);accent-color:var(--accent);margin:0;cursor:pointer}.sc-panel input[type=range]:disabled{cursor:not-allowed;opacity:.6}.sc-panel .end{font-size:clamp(11px,1.6cqw,17px);color:#475569;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums}.sc-panel .btn{display:flex;align-items:center;justify-content:center;min-height:clamp(32px,4.4cqw,48px);border-radius:8px;background:var(--accent);color:white;padding:6px clamp(9px,1.6cqw,19px);font-size:clamp(11px,1.55cqw,17px);font-weight:800;cursor:pointer;white-space:nowrap;flex:none;box-shadow:0 2px 5px #14263d18}.sc-panel .btn.inactive{background:#e7edf4;color:#64748b;cursor:not-allowed;box-shadow:none}.sc-panel .btn:not(.inactive):hover{filter:brightness(.93)}\n.sc-panel .switch{display:flex;align-items:center;gap:10px;padding:4px 14px 4px 4px;min-width:clamp(90px,15cqw,160px);border-radius:28px;background:#e2e8f0;cursor:pointer;border:1px solid #cbd5e1;justify-content:space-between}.sc-panel .switch.on{background:#c9f2e3;border-color:#8dd5be;flex-direction:row-reverse;padding:4px 4px 4px 14px}.sc-panel .switch.inactive{cursor:not-allowed;opacity:.65}.sc-panel .knob{width:clamp(25px,4.2cqw,42px);height:clamp(25px,4.2cqw,42px);background:#fff;border-radius:50%;border:1px solid #cbd5e1;box-shadow:0 1px 4px #14263d16;flex:none}.sc-panel .switch.on .knob{background:#0d9488;border-color:#0d9488}.sc-panel .switch-label{font-size:clamp(12px,1.8cqw,18px);font-weight:800;color:#475569}.sc-panel .switch.on .switch-label{color:#09665f}.sc-panel .foot{font-size:clamp(11px,1.35cqw,15px);font-weight:500;color:#64748b;line-height:1.2;flex:none}\n@container (max-width:500px){.sc-panel .controls{flex-wrap:wrap}.sc-panel .control-left{flex-basis:100%}.sc-panel .btn{flex:1}.sc-panel .status span{font-size:11px}.sc-panel .hero-value{font-size:24px}}\n/* The status already includes the same note. Avoid redundant text. */\n.sc-panel .foot{display:none}.sc-panel{padding:clamp(8px,.68vw,17px);gap:clamp(6px,.5vw,12px)}\n@container (max-width:700px){.sc-panel .head{padding:6px 9px;min-height:42px;gap:8px}.sc-panel .device-icon{width:30px;height:30px;font-size:18px}.sc-panel .device-name{font-size:18px}.sc-panel .subtitle{font-size:11px;margin-top:2px}.sc-panel .hero-grid{min-height:52px}.sc-panel .hero-box{padding:6px 10px}.sc-panel .hero-label{font-size:10px}.sc-panel .hero-value{font-size:25px;margin-top:3px}.sc-panel .status{padding:5px 8px}.sc-panel .status strong{font-size:12px}.sc-panel .status span{font-size:11px;line-height:1.2;margin-top:3px}.sc-panel .controls{padding-top:5px}.sc-panel .btn{min-height:30px;padding:5px 9px}.sc-panel .knob{width:24px;height:24px}.sc-panel .switch{padding:3px 9px 3px 3px}.sc-panel .switch.on{padding:3px 3px 3px 9px}}\n.sc-panel .hero-grid{grid-template-rows:minmax(0,1fr)}.sc-panel .hero-box{padding-block:clamp(4px,.7cqw,12px)}.sc-panel .hero-value{font-size:clamp(23px,3.6cqw,40px);margin-top:3px}.sc-panel .head{padding-block:clamp(5px,.8cqw,12px)}.sc-panel .status{padding-block:clamp(5px,.75cqw,10px)}\n@container (max-width:700px){.sc-panel .hero-box{padding-block:4px}.sc-panel .hero-value{font-size:24px;margin-top:2px}.sc-panel .head{padding-block:5px}.sc-panel .status{padding-block:4px}}"
+          },
+          "title": "PUMP | Integrated control",
+          "showTitleIcon": false,
+          "dropShadow": false,
+          "enableFullscreen": false,
+          "widgetStyle": {
+            "border": "1px solid #D7E1EC",
+            "borderLeft": "5px solid #0D9488",
+            "boxShadow": "0 2px 8px rgba(20,38,61,0.035)",
+            "overflow": "auto"
+          },
+          "showLegend": false,
+          "enableDataExport": false,
+          "borderRadius": "11px",
+          "margin": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "",
+          "actions": {
+            "elementClick": [
+              {
+                "type": "custom",
+                "icon": "power_settings_new",
+                "id": "75a2ef86-3bc5-4d23-aa22-54879f921574",
+                "name": "pumpOn",
+                "customResources": [],
+                "customFunction": "const wctx=widgetContext;\nconst check=()=>{\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nreturn pumpCanOn;\n};\nconst toast=(kind,msg)=>{if(typeof wctx.showToast==='function')wctx.showToast(kind,msg,5000,'top');else window.alert(msg);};\nif(wctx.__scadaPumpCommandBusy){toast('warn','Command already in progress');return;}\nif(!check()){toast('warn','Command blocked: check live PUMP state.');return;}\nwctx.__scadaPumpCommandBusy=true;\nconst finish=()=>{wctx.__scadaPumpCommandBusy=false;};\ntry{wctx.http.post('/api/plugins/rpc/twoway/185ebbd0-e434-11f1-8cd8-29dc599bec29',{method:'setRelay',params:{on:true},timeout:10000,persistent:false}).subscribe({next:r=>{finish();if(r&&r.success===true)toast('success','PUMP command confirmed by Gateway; verify live feedback.');else toast('warn','Not confirmed: '+(r&&r.error?r.error:'check telemetry'));},error:e=>{finish();toast('error','RPC failed: '+(e&&e.status?e.status:'check connection'));},complete:finish});}catch(e){finish();toast('error','RPC unavailable');}\n"
+              },
+              {
+                "type": "custom",
+                "icon": "power_settings_new",
+                "id": "f4978147-3ed9-4ab1-ba7f-3af24ed5eaad",
+                "name": "pumpOff",
+                "customResources": [],
+                "customFunction": "const wctx=widgetContext;\nconst check=()=>{\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nreturn pumpCanOff;\n};\nconst toast=(kind,msg)=>{if(typeof wctx.showToast==='function')wctx.showToast(kind,msg,5000,'top');else window.alert(msg);};\nif(wctx.__scadaPumpCommandBusy){toast('warn','Command already in progress');return;}\nif(!check()){toast('warn','Command blocked: check live PUMP state.');return;}\nwctx.__scadaPumpCommandBusy=true;\nconst finish=()=>{wctx.__scadaPumpCommandBusy=false;};\ntry{wctx.http.post('/api/plugins/rpc/twoway/185ebbd0-e434-11f1-8cd8-29dc599bec29',{method:'setRelay',params:{on:false},timeout:10000,persistent:false}).subscribe({next:r=>{finish();if(r&&r.success===true)toast('success','PUMP command confirmed by Gateway; verify live feedback.');else toast('warn','Not confirmed: '+(r&&r.error?r.error:'check telemetry'));},error:e=>{finish();toast('error','RPC failed: '+(e&&e.status?e.status:'check connection'));},complete:finish});}catch(e){finish();toast('error','RPC unavailable');}\n"
+              },
+              {
+                "name": "pumpReset",
+                "icon": "more_horiz",
+                "useShowWidgetActionFunction": null,
+                "showWidgetActionFunction": "return true;",
+                "type": "custom",
+                "customFunction": "const wctx=widgetContext;\nconst check=()=>{\nconst b=x=>x===true||x==='true'||x===1||x==='1'?true:x===false||x==='false'||x===0||x==='0'?false:null;\nconst n=x=>((typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x)))?Number(x):null;\nconst read=k=>{const r=(Array.isArray(wctx.data)?wctx.data:[]).find(x=>x&&x.dataKey&&x.dataKey.name===k);return r&&Array.isArray(r.data)&&r.data.length?r.data[r.data.length-1]:null;};\nconst val=k=>{const r=read(k);return r?r[1]:null;};\nconst fresh=k=>{const r=read(k);const ts=r?n(r[0]):null;const age=ts===null?Infinity:Date.now()-ts;return age>=-2000&&age<=5000;};\nconst phase=val('protection_phase');\nconst lock=b(val('protection_locked')),req=b(val('protection_requested')),alarm=b(val('protection_alarm_active')),conn=b(val('ble_connected'));\nconst t=n(val('temp')),pwm=n(val('pwm')),relay=b(val('relay')),tempValid=b(val('temp_valid'));\nconst normal=phase==='NORMAL'&&req===false&&lock===false&&alarm===false;\nconst waiting=phase==='WAIT_RESET'&&req===true&&lock===true&&alarm===false;\nconst safe=t!==null&&t>0&&t<=40;\nconst operating=t!==null&&t>0&&t<45;\nconst fanLive=['temp','pwm','protection_locked'].every(fresh);\nconst pumpLive=['temp','temp_valid','relay','protection_locked'].every(fresh);\nconst pwmValid=Number.isInteger(pwm)&&pwm>=0&&pwm<=255;\nconst fanReady=conn===true&&fanLive&&waiting&&safe&&pwm===0;\nconst fanCan=conn===true&&fanLive&&normal&&operating&&pwmValid;\nconst pumpReady=conn===true&&pumpLive&&waiting&&safe&&tempValid===true&&relay===false;\nconst pumpCanOn=conn===true&&pumpLive&&normal&&operating&&tempValid===true&&relay===false;\n// OFF is a stop request: never gate it on protection or temperature.\nconst pumpCanOff=conn===true&&relay===true;\nreturn pumpReady;\n};\nconst toast=(kind,msg)=>{if(typeof wctx.showToast==='function')wctx.showToast(kind,msg,5000,'top');else window.alert(msg);};\nif(wctx.__scadaPumpCommandBusy){toast('warn','Command already in progress');return;}\nif(!check()){toast('warn','Command blocked: check live PUMP state.');return;}\nif(!window.confirm('Reset PUMP protection? Motor must remain stopped.'))return;\nif(!check()||wctx.__scadaPumpCommandBusy){toast('warn','State changed; reset blocked.');return;}\nwctx.__scadaPumpCommandBusy=true;\nconst finish=()=>{wctx.__scadaPumpCommandBusy=false;};\ntry{wctx.http.post('/api/plugins/rpc/twoway/185ebbd0-e434-11f1-8cd8-29dc599bec29',{method:'resetPumpProtection',params:{},timeout:10000,persistent:false}).subscribe({next:r=>{finish();if(r&&r.success===true&&r.protection_locked===false&&r.relay===0)toast('success','PUMP Reset acknowledged; wait for NORMAL and live feedback.');else toast('warn','Not confirmed: '+(r&&r.error?r.error:'check telemetry'));},error:e=>{finish();toast('error','RPC failed: '+(e&&e.status?e.status:'check connection'));},complete:finish});}catch(e){finish();toast('error','RPC unavailable');}\n",
+                "openInSeparateDialog": false,
+                "openInPopover": false,
+                "id": "0cf90174-c7b8-ab2e-0098-776ecc471c19"
+              }
+            ]
+          },
+          "configMode": "advanced",
+          "titleFont": {
+            "size": 13,
+            "sizeUnit": "px",
+            "family": "Roboto",
+            "weight": "600"
+          },
+          "titleColor": "#172B41",
+          "titleTooltip": "Last reported values; verify live device state."
+        },
+        "col": 12,
+        "row": 0,
+        "sizeX": 12,
+        "sizeY": 5
+      },
+      "8a04d369-b1b9-0d85-3c16-82ba84ab0cce": {
+        "typeFullFqn": "system.control_widgets.rpcbutton",
+        "type": "rpc",
+        "sizeX": 24,
+        "sizeY": 2,
+        "config": {
+          "targetDeviceAliases": [],
+          "showTitle": false,
+          "backgroundColor": "#FFFFFF",
+          "color": "#14263D",
+          "padding": "4px 14px",
+          "settings": {
+            "title": "",
+            "buttonText": "RESET FAN PROTECTION",
+            "oneWayElseTwoWay": false,
+            "methodName": "resetFanProtection",
+            "methodParams": "{}",
+            "requestTimeout": 10000,
+            "showError": true,
+            "requestPersistent": false,
+            "persistentPollingInterval": 5000,
+            "styleButton": {
+              "isRaised": true,
+              "isPrimary": false,
+              "bgColor": "#B45309",
+              "textColor": "#FFFFFF"
+            }
+          },
+          "title": "FAN | Native reset (fallback — verify conditions first)",
+          "dropShadow": false,
+          "enableFullscreen": false,
+          "widgetStyle": {
+            "border": "1px solid #DCE4EE",
+            "borderTop": "3px solid #D97706",
+            "boxShadow": "0 3px 12px rgba(20,38,61,0.055)",
+            "overflow": "hidden"
+          },
+          "titleStyle": {
+            "fontSize": "14px",
+            "fontWeight": 700
+          },
+          "showLegend": false,
+          "actions": {},
+          "datasources": [],
+          "targetDevice": {
+            "type": "device",
+            "deviceId": "075131b0-e434-11f1-8cd8-29dc599bec29"
+          },
+          "showTitleIcon": true,
+          "titleTooltip": "Manual reset after verified protection conditions. Does not start FAN.",
+          "enableDataExport": false,
+          "borderRadius": "12px",
+          "widgetCss": "/* Scoped to this widget by the ThingsBoard Widget CSS editor. */\nbutton.mat-mdc-raised-button,\nbutton.mat-raised-button,\nbutton[mat-raised-button] {\n  width: 100% !important;\n  max-width: 100% !important;\n  min-height: 32px !important;\n  border-radius: 9px !important;\n  font-family: Roboto, Arial, sans-serif !important;\n  font-size: 12px !important;\n  font-weight: 700 !important;\n  letter-spacing: 0.45px !important;\n  box-shadow: 0 3px 8px rgba(180,83,9,0.19) !important;\n  transition: box-shadow .15s ease, filter .15s ease !important;\n}\nbutton.mat-mdc-raised-button:hover:not(:disabled),\nbutton.mat-raised-button:hover:not(:disabled),\nbutton[mat-raised-button]:hover:not(:disabled) {\n  filter: brightness(0.96);\n  box-shadow: 0 5px 12px rgba(180,83,9,0.25) !important;\n}\nbutton:disabled {\n  box-shadow: none !important;\n  opacity: 0.55;\n}\n",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "",
+          "titleIcon": "restart_alt",
+          "iconColor": "#B45309",
+          "iconSize": "19px",
+          "titleColor": "#14263D",
+          "titleFont": {
+            "size": 14,
+            "sizeUnit": "px",
+            "family": "Roboto",
+            "weight": "700",
+            "style": "normal",
+            "lineHeight": "20px"
+          },
+          "margin": "0px",
+          "mobileOrder": 12
+        },
+        "row": 12,
+        "col": 0,
+        "id": "8a04d369-b1b9-0d85-3c16-82ba84ab0cce"
+      },
+      "a29c87ee-e8e1-ed9f-dfe6-15aa9aa693a2": {
+        "typeFullFqn": "system.line_chart",
+        "type": "timeseries",
+        "sizeX": 24,
+        "sizeY": 4,
+        "config": {
+          "datasources": [
+            {
+              "type": "device",
+              "name": "",
+              "deviceId": "075131b0-e434-11f1-8cd8-29dc599bec29",
+              "dataKeys": [
+                {
+                  "name": "ax",
+                  "type": "timeseries",
+                  "label": "X · ax",
+                  "color": "#2563EB",
+                  "settings": {
+                    "yAxisId": "default",
+                    "showInLegend": true,
+                    "dataHiddenByDefault": false,
+                    "type": "line",
+                    "lineSettings": {
+                      "showLine": true,
+                      "step": false,
+                      "stepType": "start",
+                      "smooth": false,
+                      "lineType": "solid",
+                      "lineWidth": 3,
+                      "showPoints": false,
+                      "showPointLabel": false,
+                      "pointLabelPosition": "top",
+                      "pointLabelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "pointLabelColor": "rgba(0, 0, 0, 0.76)",
+                      "enablePointLabelBackground": false,
+                      "pointLabelBackground": "rgba(255,255,255,0.56)",
+                      "pointShape": "emptyCircle",
+                      "pointSize": 4,
+                      "fillAreaSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "barSettings": {
+                      "showBorder": false,
+                      "borderWidth": 2,
+                      "borderRadius": 0,
+                      "showLabel": false,
+                      "labelPosition": "top",
+                      "labelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "labelColor": "rgba(0, 0, 0, 0.76)",
+                      "enableLabelBackground": false,
+                      "labelBackground": "rgba(255,255,255,0.56)",
+                      "backgroundSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "comparisonSettings": {
+                      "showValuesForComparison": false,
+                      "comparisonValuesLabel": "",
+                      "color": ""
+                    }
+                  },
+                  "units": "m/s²",
+                  "decimals": 2
+                },
+                {
+                  "name": "ay",
+                  "type": "timeseries",
+                  "label": "Y · ay",
+                  "color": "#0D9488",
+                  "settings": {
+                    "yAxisId": "default",
+                    "showInLegend": true,
+                    "dataHiddenByDefault": false,
+                    "type": "line",
+                    "lineSettings": {
+                      "showLine": true,
+                      "step": false,
+                      "stepType": "start",
+                      "smooth": false,
+                      "lineType": "solid",
+                      "lineWidth": 3,
+                      "showPoints": false,
+                      "showPointLabel": false,
+                      "pointLabelPosition": "top",
+                      "pointLabelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "pointLabelColor": "rgba(0, 0, 0, 0.76)",
+                      "enablePointLabelBackground": false,
+                      "pointLabelBackground": "rgba(255,255,255,0.56)",
+                      "pointShape": "emptyCircle",
+                      "pointSize": 4,
+                      "fillAreaSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "barSettings": {
+                      "showBorder": false,
+                      "borderWidth": 2,
+                      "borderRadius": 0,
+                      "showLabel": false,
+                      "labelPosition": "top",
+                      "labelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "labelColor": "rgba(0, 0, 0, 0.76)",
+                      "enableLabelBackground": false,
+                      "labelBackground": "rgba(255,255,255,0.56)",
+                      "backgroundSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "comparisonSettings": {
+                      "showValuesForComparison": false,
+                      "comparisonValuesLabel": "",
+                      "color": ""
+                    }
+                  },
+                  "units": "m/s²",
+                  "decimals": 2
+                },
+                {
+                  "name": "az",
+                  "type": "timeseries",
+                  "label": "Z · az",
+                  "color": "#D97706",
+                  "settings": {
+                    "yAxisId": "default",
+                    "showInLegend": true,
+                    "dataHiddenByDefault": false,
+                    "type": "line",
+                    "lineSettings": {
+                      "showLine": true,
+                      "step": false,
+                      "stepType": "start",
+                      "smooth": false,
+                      "lineType": "solid",
+                      "lineWidth": 3,
+                      "showPoints": false,
+                      "showPointLabel": false,
+                      "pointLabelPosition": "top",
+                      "pointLabelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "pointLabelColor": "rgba(0, 0, 0, 0.76)",
+                      "enablePointLabelBackground": false,
+                      "pointLabelBackground": "rgba(255,255,255,0.56)",
+                      "pointShape": "emptyCircle",
+                      "pointSize": 4,
+                      "fillAreaSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "barSettings": {
+                      "showBorder": false,
+                      "borderWidth": 2,
+                      "borderRadius": 0,
+                      "showLabel": false,
+                      "labelPosition": "top",
+                      "labelFont": {
+                        "family": "Roboto",
+                        "size": 11,
+                        "sizeUnit": "px",
+                        "style": "normal",
+                        "weight": "400",
+                        "lineHeight": "1"
+                      },
+                      "labelColor": "rgba(0, 0, 0, 0.76)",
+                      "enableLabelBackground": false,
+                      "labelBackground": "rgba(255,255,255,0.56)",
+                      "backgroundSettings": {
+                        "type": "none",
+                        "opacity": 0.4,
+                        "gradient": {
+                          "start": 100,
+                          "end": 0
+                        }
+                      }
+                    },
+                    "comparisonSettings": {
+                      "showValuesForComparison": false,
+                      "comparisonValuesLabel": "",
+                      "color": ""
+                    }
+                  },
+                  "units": "m/s²",
+                  "decimals": 2
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              },
+              "latestDataKeys": []
+            }
+          ],
+          "timewindow": {
+            "hideAggregation": false,
+            "hideAggInterval": false,
+            "hideTimezone": false,
+            "selectedTab": 0,
+            "realtime": {
+              "realtimeType": 0,
+              "timewindowMs": 60000,
+              "quickInterval": "CURRENT_DAY",
+              "interval": 1000
+            },
+            "aggregation": {
+              "type": "AVG",
+              "limit": 25000
+            },
+            "timezone": null
+          },
+          "showTitle": true,
+          "backgroundColor": "#FFFFFF",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "showLegend": true,
+            "legendConfig": {
+              "direction": "row",
+              "position": "bottom",
+              "sortDataKeys": false,
+              "showMin": false,
+              "showMax": false,
+              "showAvg": false,
+              "showTotal": false,
+              "showLatest": false,
+              "valueFormat": null
+            },
+            "thresholds": [],
+            "dataZoom": false,
+            "stack": false,
+            "yAxis": {
+              "show": true,
+              "label": "",
+              "labelFont": {
+                "family": "Roboto",
+                "size": 14,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "600",
+                "lineHeight": "18px"
+              },
+              "labelColor": "rgba(0, 0, 0, 0.54)",
+              "position": "left",
+              "showTickLabels": true,
+              "tickLabelFont": {
+                "family": "Roboto",
+                "size": 14,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "400",
+                "lineHeight": "18px"
+              },
+              "tickLabelColor": "rgba(0, 0, 0, 0.54)",
+              "showTicks": true,
+              "ticksColor": "rgba(0, 0, 0, 0.54)",
+              "showLine": true,
+              "lineColor": "rgba(0, 0, 0, 0.54)",
+              "showSplitLines": true,
+              "splitLinesColor": "rgba(0, 0, 0, 0.12)"
+            },
+            "xAxis": {
+              "show": true,
+              "label": "",
+              "labelFont": {
+                "family": "Roboto",
+                "size": 14,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "600",
+                "lineHeight": "18px"
+              },
+              "labelColor": "rgba(0, 0, 0, 0.54)",
+              "position": "bottom",
+              "showTickLabels": true,
+              "tickLabelFont": {
+                "family": "Roboto",
+                "size": 14,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "400",
+                "lineHeight": "18px"
+              },
+              "tickLabelColor": "rgba(0, 0, 0, 0.54)",
+              "ticksFormat": {},
+              "showTicks": true,
+              "ticksColor": "rgba(0, 0, 0, 0.54)",
+              "showLine": true,
+              "lineColor": "rgba(0, 0, 0, 0.54)",
+              "showSplitLines": true,
+              "splitLinesColor": "rgba(100,116,139,.10)"
+            },
+            "legendLabelFont": {
+              "family": "Roboto",
+              "size": 14,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "400",
+              "lineHeight": "18px"
+            },
+            "legendLabelColor": "#334155",
+            "showTooltip": true,
+            "tooltipTrigger": "axis",
+            "tooltipValueFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500",
+              "lineHeight": "16px"
+            },
+            "tooltipValueColor": "rgba(0, 0, 0, 0.76)",
+            "tooltipShowDate": true,
+            "tooltipDateFormat": {
+              "format": null,
+              "lastUpdateAgo": false,
+              "custom": false,
+              "auto": true,
+              "autoDateFormatSettings": {}
+            },
+            "tooltipDateFont": {
+              "family": "Roboto",
+              "size": 11,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "400",
+              "lineHeight": "16px"
+            },
+            "tooltipDateColor": "rgba(0, 0, 0, 0.76)",
+            "tooltipDateInterval": true,
+            "tooltipBackgroundColor": "rgba(255,255,255,0.96)",
+            "tooltipBackgroundBlur": 4,
+            "background": {
+              "type": "color",
+              "color": "#FFFFFF",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "yAxes": {
+              "default": {
+                "units": "m/s²",
+                "decimals": 2,
+                "show": true,
+                "label": "Acceleration (m/s²)",
+                "labelFont": {
+                  "family": "Roboto",
+                  "size": 14,
+                  "sizeUnit": "px",
+                  "style": "normal",
+                  "weight": "600",
+                  "lineHeight": "18px"
+                },
+                "labelColor": "rgba(0, 0, 0, 0.54)",
+                "position": "left",
+                "showTickLabels": true,
+                "tickLabelFont": {
+                  "family": "Roboto",
+                  "size": 14,
+                  "sizeUnit": "px",
+                  "style": "normal",
+                  "weight": "400",
+                  "lineHeight": "18px"
+                },
+                "tickLabelColor": "rgba(0, 0, 0, 0.54)",
+                "ticksFormatter": null,
+                "showTicks": true,
+                "ticksColor": "rgba(0, 0, 0, 0.54)",
+                "showLine": true,
+                "lineColor": "rgba(0, 0, 0, 0.54)",
+                "showSplitLines": true,
+                "splitLinesColor": "rgba(100,116,139,.10)",
+                "id": "default",
+                "order": 0
+              }
+            },
+            "noAggregationBarWidthSettings": {
+              "strategy": "group",
+              "groupWidth": {
+                "relative": true,
+                "relativeWidth": 2,
+                "absoluteWidth": 1000
+              },
+              "barWidth": {
+                "relative": true,
+                "relativeWidth": 2,
+                "absoluteWidth": 1000
+              }
+            },
+            "animation": {
+              "animation": false,
+              "animationThreshold": 2000,
+              "animationDuration": 500,
+              "animationEasing": "cubicOut",
+              "animationDelay": 0,
+              "animationDurationUpdate": 300,
+              "animationEasingUpdate": "cubicOut",
+              "animationDelayUpdate": 0
+            },
+            "padding": "6px",
+            "comparisonEnabled": false,
+            "timeForComparison": "previousInterval",
+            "comparisonCustomIntervalValue": 7200000,
+            "comparisonXAxis": {
+              "show": true,
+              "label": "",
+              "labelFont": {
+                "family": "Roboto",
+                "size": 12,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "600",
+                "lineHeight": "1"
+              },
+              "labelColor": "rgba(0, 0, 0, 0.54)",
+              "position": "top",
+              "showTickLabels": true,
+              "tickLabelFont": {
+                "family": "Roboto",
+                "size": 10,
+                "sizeUnit": "px",
+                "style": "normal",
+                "weight": "400",
+                "lineHeight": "1"
+              },
+              "tickLabelColor": "rgba(0, 0, 0, 0.54)",
+              "ticksFormat": {},
+              "showTicks": true,
+              "ticksColor": "rgba(0, 0, 0, 0.54)",
+              "showLine": true,
+              "lineColor": "rgba(0, 0, 0, 0.54)",
+              "showSplitLines": true,
+              "splitLinesColor": "rgba(0, 0, 0, 0.12)"
+            },
+            "grid": {
+              "show": true,
+              "backgroundColor": null,
+              "borderWidth": 1,
+              "borderColor": "#D6E3F4"
+            },
+            "legendColumnTitleFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "400",
+              "lineHeight": "16px"
+            },
+            "legendColumnTitleColor": "rgba(0, 0, 0, 0.38)",
+            "legendValueFont": {
+              "family": "Roboto",
+              "size": 11,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500",
+              "lineHeight": "16px"
+            },
+            "legendValueColor": "#14263D",
+            "tooltipLabelFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "400",
+              "lineHeight": "16px"
+            },
+            "tooltipLabelColor": "rgba(0, 0, 0, 0.76)",
+            "tooltipHideZeroValues": null
+          },
+          "title": "FAN | Real-time 3-axis acceleration",
+          "dropShadow": false,
+          "enableFullscreen": true,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": "600"
+          },
+          "mobileHeight": null,
+          "configMode": "basic",
+          "actions": {},
+          "showTitleIcon": true,
+          "titleIcon": "show_chart",
+          "iconColor": "#2563EB",
+          "useDashboardTimewindow": false,
+          "displayTimewindow": true,
+          "titleFont": {
+            "family": "Roboto",
+            "size": 16,
+            "sizeUnit": "px",
+            "weight": "600"
+          },
+          "titleColor": "#14263D",
+          "titleTooltip": "Sensor axes ax, ay and az in m/s²; live telemetry window.",
+          "widgetStyle": {
+            "border": "1px solid #D7E1EC",
+            "borderTop": "4px solid #2563EB",
+            "boxShadow": "0 3px 10px rgba(37,99,235,0.08)"
+          },
+          "widgetCss": "",
+          "pageSize": 1024,
+          "units": "",
+          "decimals": null,
+          "noDataDisplayMessage": "",
+          "timewindowStyle": {
+            "showIcon": false,
+            "iconSize": "24px",
+            "icon": null,
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": "Roboto",
+              "weight": "400",
+              "style": "normal",
+              "lineHeight": "16px"
+            },
+            "color": "rgba(0, 0, 0, 0.38)",
+            "displayTypePrefix": true
+          },
+          "margin": "0px",
+          "borderRadius": "10px",
+          "iconSize": "22px",
+          "enableDataExport": true,
+          "mobileOrder": 16
+        },
+        "row": 5,
+        "col": 0,
+        "id": "a29c87ee-e8e1-ed9f-dfe6-15aa9aa693a2"
+      },
+      "edd5acbb-9f7b-280f-bb40-5445949e0428": {
+        "typeFullFqn": "system.alarm_widgets.alarms_table",
+        "type": "alarm",
+        "sizeX": 24,
+        "sizeY": 4,
+        "config": {
+          "timewindow": {
+            "realtime": {
+              "interval": 1000,
+              "timewindowMs": 86400000
+            },
+            "aggregation": {
+              "type": "NONE",
+              "limit": 200
+            }
+          },
+          "showTitle": true,
+          "backgroundColor": "#FFFFFF",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "enableSelection": false,
+            "enableSearch": false,
+            "displayDetails": true,
+            "allowAcknowledgment": false,
+            "allowClear": false,
+            "allowAssign": false,
+            "displayActivity": true,
+            "displayPagination": true,
+            "defaultPageSize": 3,
+            "defaultSortOrder": "-createdTime",
+            "enableSelectColumnDisplay": false,
+            "enableStickyAction": false,
+            "enableFilter": true,
+            "entitiesTitle": null,
+            "alarmsTitle": "FAN & PUMP | Alarm history"
+          },
+          "title": "FAN & PUMP | Alarm history",
+          "dropShadow": false,
+          "enableFullscreen": true,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": "600"
+          },
+          "useDashboardTimewindow": false,
+          "showLegend": false,
+          "alarmSource": {
+            "type": "entity",
+            "name": "",
+            "dataKeys": [
+              {
+                "name": "createdTime",
+                "type": "alarm",
+                "label": "Created time",
+                "color": "#2196f3",
+                "settings": {
+                  "useCellStyleFunction": false,
+                  "cellStyleFunction": "",
+                  "useCellContentFunction": false,
+                  "cellContentFunction": ""
+                },
+                "funcBody": null
+              },
+              {
+                "name": "originator",
+                "type": "alarm",
+                "label": "Device",
+                "color": "#0F766E",
+                "settings": {
+                  "useCellStyleFunction": false,
+                  "cellStyleFunction": "",
+                  "useCellContentFunction": false,
+                  "cellContentFunction": ""
+                },
+                "funcBody": null
+              },
+              {
+                "name": "type",
+                "type": "alarm",
+                "label": "Type",
+                "color": "#f44336",
+                "settings": {
+                  "useCellStyleFunction": false,
+                  "cellStyleFunction": "",
+                  "useCellContentFunction": false,
+                  "cellContentFunction": ""
+                },
+                "funcBody": null
+              },
+              {
+                "name": "severity",
+                "type": "alarm",
+                "label": "Severity",
+                "color": "#ffc107",
+                "settings": {
+                  "useCellStyleFunction": false,
+                  "useCellContentFunction": false
+                },
+                "funcBody": null
+              },
+              {
+                "name": "status",
+                "type": "alarm",
+                "label": "Status",
+                "color": "#607d8b",
+                "settings": {
+                  "useCellStyleFunction": false,
+                  "cellStyleFunction": "",
+                  "useCellContentFunction": false,
+                  "cellContentFunction": ""
+                },
+                "funcBody": null
+              }
+            ],
+            "alarmFilterConfig": {
+              "statusList": []
+            },
+            "entityAliasId": "d50405b6-0cd7-576e-bca5-8202ebb6bf45"
+          },
+          "alarmsPollingInterval": 5,
+          "showTitleIcon": true,
+          "titleIcon": "notifications_active",
+          "iconColor": "#7C3AED",
+          "iconSize": "20px",
+          "titleTooltip": "Alarm history for FAN and PUMP; device originator, active and cleared alarms. Read-only.",
+          "widgetStyle": {
+            "border": "1px solid #D7E1EC",
+            "borderTop": "4px solid #7C3AED",
+            "boxShadow": "0 3px 10px rgba(76,29,149,0.07)"
+          },
+          "displayTimewindow": true,
+          "actions": {},
+          "configMode": "basic",
+          "alarmFilterConfig": {
+            "statusList": [],
+            "severityList": [],
+            "typeList": [],
+            "searchPropagatedAlarms": false
+          },
+          "datasources": [],
+          "titleFont": {
+            "family": "Roboto",
+            "size": 16,
+            "sizeUnit": "px",
+            "weight": "600"
+          },
+          "titleColor": "#14263D",
+          "enableDataExport": false,
+          "borderRadius": "10px",
+          "margin": "0px",
+          "mobileOrder": 18
+        },
+        "row": 9,
+        "col": 0,
+        "id": "edd5acbb-9f7b-280f-bb40-5445949e0428"
+      },
+      "56835ed3-ad3e-1250-fb95-843d263d623e": {
+        "typeFullFqn": "tenant.fan_protection_preview_v6",
+        "type": "rpc",
+        "sizeX": 24,
+        "sizeY": 12,
+        "config": {
+          "title": "FAN | Protection Status & PWM Preview",
+          "showTitle": false,
+          "datasources": [],
+          "settings": {},
+          "targetDevice": {
+            "type": "device",
+            "deviceId": "075131b0-e434-11f1-8cd8-29dc599bec29"
+          },
+          "backgroundColor": "#FFFFFF",
+          "color": "#14263D",
+          "padding": "0px",
+          "dropShadow": false,
+          "enableFullscreen": false,
+          "configMode": "advanced",
+          "widgetStyle": {},
+          "actions": {},
+          "mobileOrder": 20
+        },
+        "row": 0,
+        "col": 0,
+        "id": "56835ed3-ad3e-1250-fb95-843d263d623e"
+      }
+    },
+    "states": {
+      "default": {
+        "name": "Industrial Equipment Monitoring | SCADA V8.8 - Unified Controls",
+        "root": true,
+        "layouts": {
+          "main": {
+            "widgets": {
+              "83301f82-e65b-4402-8c88-955c03beca47": {
+                "col": 0,
+                "row": 0,
+                "sizeX": 12,
+                "sizeY": 5
+              },
+              "e432a86d-50ae-47d5-8ab9-c81db6c53d4b": {
+                "col": 12,
+                "row": 0,
+                "sizeX": 12,
+                "sizeY": 5
+              },
+              "a29c87ee-e8e1-ed9f-dfe6-15aa9aa693a2": {
+                "col": 0,
+                "row": 5,
+                "sizeX": 24,
+                "sizeY": 4
+              },
+              "edd5acbb-9f7b-280f-bb40-5445949e0428": {
+                "col": 0,
+                "row": 9,
+                "sizeX": 24,
+                "sizeY": 12
+              }
+            },
+            "gridSettings": {
+              "layoutType": "default",
+              "backgroundColor": "#E8EFF8",
+              "columns": 24,
+              "margin": 12,
+              "outerMargin": true,
+              "backgroundSizeMode": "100%",
+              "minColumns": 24,
+              "viewFormat": "grid",
+              "autoFillHeight": false,
+              "rowHeight": 56,
+              "backgroundImageUrl": null,
+              "mobileAutoFillHeight": false,
+              "mobileRowHeight": 72
+            }
+          }
+        }
+      },
+      "fan_control": {
+        "name": "FAN / PWM & Protection detail",
+        "root": false,
+        "layouts": {
+          "main": {
+            "widgets": {
+              "56835ed3-ad3e-1250-fb95-843d263d623e": {
+                "row": 0,
+                "col": 0,
+                "sizeX": 24,
+                "sizeY": 12
+              },
+              "8a04d369-b1b9-0d85-3c16-82ba84ab0cce": {
+                "row": 12,
+                "col": 0,
+                "sizeX": 24,
+                "sizeY": 2
+              }
+            },
+            "gridSettings": {
+              "layoutType": "default",
+              "backgroundColor": "#F1F5F9",
+              "columns": 24,
+              "margin": 12,
+              "outerMargin": true,
+              "backgroundSizeMode": "100%",
+              "minColumns": 24,
+              "viewFormat": "grid",
+              "autoFillHeight": false,
+              "rowHeight": 61,
+              "backgroundImageUrl": null,
+              "mobileAutoFillHeight": false,
+              "mobileRowHeight": 66
+            }
+          }
+        }
+      }
+    },
+    "entityAliases": {
+      "d50405b6-0cd7-576e-bca5-8202ebb6bf45": {
+        "id": "d50405b6-0cd7-576e-bca5-8202ebb6bf45",
+        "alias": "FAN and PUMP",
+        "filter": {
+          "type": "entityList",
+          "resolveMultiple": true,
+          "entityType": "DEVICE",
+          "entityList": [
+            "075131b0-e434-11f1-8cd8-29dc599bec29",
+            "185ebbd0-e434-11f1-8cd8-29dc599bec29"
+          ]
+        }
+      }
+    },
+    "filters": {},
+    "timewindow": {
+      "selectedTab": 0,
+      "realtime": {
+        "realtimeType": 0,
+        "interval": 1000,
+        "timewindowMs": 60000
+      },
+      "aggregation": {
+        "type": "AVG"
+      }
+    },
+    "settings": {
+      "stateControllerId": "entity",
+      "showTitle": true,
+      "showDashboardsSelect": false,
+      "showEntitiesSelect": false,
+      "showDashboardTimewindow": true,
+      "showDashboardExport": true,
+      "toolbarAlwaysOpen": true,
+      "titleColor": "#14263D",
+      "showDashboardLogo": false,
+      "dashboardLogoUrl": null,
+      "hideToolbar": false,
+      "showFilters": true,
+      "showUpdateDashboardImage": true,
+      "dashboardCss": ""
+    }
+  },
+  "resources": []
+}

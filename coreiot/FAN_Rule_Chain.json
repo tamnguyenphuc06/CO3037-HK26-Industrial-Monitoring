@@ -1,0 +1,457 @@
+{
+  "ruleChain": {
+    "name": "FAN_Industrial_Monitoring_Final",
+    "type": "CORE",
+    "firstRuleNodeId": null,
+    "root": false,
+    "debugMode": false,
+    "configuration": null,
+    "additionalInfo": {
+      "description": "FAN protection: startup reconciliation, strict reset ACK, error logging. Import separately; validate with Gateway and hardware before use."
+    }
+  },
+  "metadata": {
+    "version": 2,
+    "firstNodeIndex": 9,
+    "nodes": [
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "FAN_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_FAN_NODE\") return false;\nreturn typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp >= 45 && msg.temp <= 125;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "High temperature: strict numeric DS18B20 range; 45 C inclusive.",
+          "layoutX": 290,
+          "layoutY": 140
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
+        "name": "FAN_Create_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "severity": "WARNING",
+          "alarmType": "FAN_HIGH_TEMPERATURE",
+          "propagate": false,
+          "scriptLang": "TBEL",
+          "relationTypes": [],
+          "dynamicSeverity": false,
+          "propagateToOwner": false,
+          "propagateToTenant": false,
+          "alarmDetailsBuildJs": "var details = {};\nif (metadata.prevAlarmDetails) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    delete metadata.prevAlarmDetails;\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "useMessageAlarmData": false,
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "overwriteAlarmDetails": false
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 510,
+          "layoutY": 140
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "FAN_Temperature_Normal",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_FAN_NODE\") return false;\nreturn msg.fan_reset_ack !== true && typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40 && msg.protection_locked === true && msg.pwm === 0;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Cool, locked and PWM zero; permits startup reconciliation via Clear Alarm False.",
+          "layoutX": 239,
+          "layoutY": 324
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "FAN_Clear_High_Temperature",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "var details = {};\nif (metadata.prevAlarmDetails) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    delete metadata.prevAlarmDetails;\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "alarmType": "FAN_HIGH_TEMPERATURE"
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 484,
+          "layoutY": 324
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "FAN_Build_Protection_RPC",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_FAN_NODE\" || msgType !== \"ALARM\") throw new Error(\"INVALID_FAN_ALARM\");\nreturn {msg:{method:\"setFanProtection\",params:{locked:true}},metadata:metadata,msgType:\"RPC_CALL_FROM_SERVER_TO_DEVICE\"};\n",
+          "tbelScript": "\nreturn {\n    msg: {\n        method: \"setFanProtection\",\n        params: {\n            locked: true\n        }\n    },\n    metadata: metadata,\n    msgType: \"RPC_CALL_FROM_SERVER_TO_DEVICE\"\n};\n"
+        },
+        "additionalInfo": {
+          "description": "Lock request only; no assertion of physical success. Created path retained.",
+          "layoutX": 512,
+          "layoutY": 60
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
+        "name": "FAN_RPC_Protection",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "timeoutInSeconds": 10
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 782,
+          "layoutY": 60
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "FAN_Record_Lock_Request",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_FAN_NODE\" || msgType !== \"ALARM\") throw new Error(\"INVALID_FAN_ALARM\");\nreturn {msg:{protection_requested:true,protection_phase:\"LOCK_REQUESTED\",protection_reason:\"FAN_HIGH_TEMPERATURE\",protection_request_reason:\"FAN_HIGH_TEMPERATURE\",protection_alarm_active:true,protection_reset_pending:false,protection_reset_status:\"\"},metadata:metadata,msgType:\"POST_ATTRIBUTES_REQUEST\"};\n",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Persist desired lock for Created/Updated, not confirmed hardware state.",
+          "layoutX": 755,
+          "layoutY": 180
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.telemetry.TbMsgAttributesNode",
+        "name": "FAN_Save_Protection_Request",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 3,
+        "configuration": {
+          "processingSettings": {
+            "type": "ON_EVERY_MESSAGE"
+          },
+          "scope": "SERVER_SCOPE",
+          "notifyDevice": false,
+          "sendAttributesUpdatedNotification": false,
+          "updateAttributesOnlyOnValueChange": true
+        },
+        "additionalInfo": {
+          "description": "Save only on change; server scope then shared on Success.",
+          "layoutX": 1079,
+          "layoutY": 284
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "FAN_Record_Alarm_Cleared",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (metadata.deviceName !== \"YOLO_FAN_NODE\") throw new Error(\"FAN_ONLY\");\nif (msgType === \"POST_TELEMETRY_REQUEST\") {\n    if (!(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40 && msg.protection_locked === true && msg.pwm === 0 && msg.fan_reset_ack !== true)) throw new Error(\"UNSAFE_WAIT_RESET\");\n} else if (msgType !== \"ALARM\") { throw new Error(\"UNEXPECTED_MESSAGE_TYPE\"); }\nreturn {msg:{protection_requested:true,protection_phase:\"WAIT_RESET\",protection_reason:\"FAN_WAIT_RESET\",protection_request_reason:\"FAN_WAIT_RESET\",protection_alarm_active:false,protection_reset_pending:false,protection_reset_status:\"\"},metadata:metadata,msgType:\"POST_ATTRIBUTES_REQUEST\"};\n",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Cleared or False from the cool-locked filter. Never unlocks device.",
+          "layoutX": 754,
+          "layoutY": 324
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbMsgTypeSwitchNode",
+        "name": "message type switch",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "version": 0
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 23,
+          "layoutY": 320
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbLogNode",
+        "name": "FAN_Reset_Denied_Log",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return \"[FAN_PROTECTION_FAILURE] \" + JSON.stringify({msgType:msgType,msg:msg,metadata:metadata});\n",
+          "tbelScript": "return '\\nIncoming message:\\n' + JSON.stringify(msg) + '\\nIncoming metadata:\\n' + JSON.stringify(metadata);"
+        },
+        "additionalInfo": {
+          "description": "Log node failures and rejected context. RPC success is not physical feedback.",
+          "layoutX": 987,
+          "layoutY": 666
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.telemetry.TbMsgAttributesNode",
+        "name": "FAN_Save_Shared_Protection",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 3,
+        "configuration": {
+          "processingSettings": {
+            "type": "ON_EVERY_MESSAGE"
+          },
+          "scope": "SHARED_SCOPE",
+          "notifyDevice": true,
+          "sendAttributesUpdatedNotification": false,
+          "updateAttributesOnlyOnValueChange": true
+        },
+        "additionalInfo": {
+          "description": "Save only on change; shared scope, notify device/Gateway.",
+          "layoutX": 1115,
+          "layoutY": 200
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "FAN_Reset_Confirmed_Filter",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_FAN_NODE\") return false;\nif (msg.fan_reset_ack !== true || msg.protection_locked !== false || msg.pwm !== 0) return false;\n// Existing Gateway sends ACK without temp. If present, require safe numeric temp.\nif (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40)) return false;\nreturn true;\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Match actual Gateway ACK format; reject coerced PWM or lock values.",
+          "layoutX": 252,
+          "layoutY": 416
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "FAN_Set_Normal",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_FAN_NODE\" || msg.fan_reset_ack !== true || msg.protection_locked !== false || msg.pwm !== 0 || !(metadata.ss_protection_requested === true || metadata.ss_protection_requested === \"true\") || metadata.ss_protection_phase !== \"WAIT_RESET\" || !(metadata.ss_protection_alarm_active === false || metadata.ss_protection_alarm_active === \"false\")) throw new Error(\"INVALID_RESET_CONFIRMATION\");\nif (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40)) throw new Error(\"UNSAFE_RESET_TEMPERATURE\");\nreturn {msg:{protection_requested:false,protection_phase:\"NORMAL\",protection_alarm_active:false,protection_reason:\"\",protection_request_reason:\"\",protection_reset_pending:false,protection_reset_status:\"CONFIRMED\"},metadata:metadata,msgType:\"POST_ATTRIBUTES_REQUEST\"};\n",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Only after validated ACK. No extra reset RPC.",
+          "layoutX": 987,
+          "layoutY": 416
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.metadata.TbGetAttributesNode",
+        "name": "FAN_Load_Confirm_Context",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 1,
+        "configuration": {
+          "tellFailureIfAbsent": true,
+          "fetchTo": "METADATA",
+          "clientAttributeNames": [],
+          "sharedAttributeNames": [],
+          "serverAttributeNames": [
+            "protection_requested",
+            "protection_phase",
+            "protection_alarm_active"
+          ],
+          "latestTsKeyNames": [],
+          "getLatestValueWithTs": false
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 472,
+          "layoutY": 416
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "FAN_Validate_Reset_Confirmation",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "if (msgType !== \"POST_TELEMETRY_REQUEST\" || metadata.deviceName !== \"YOLO_FAN_NODE\") return false;\nif (msg.fan_reset_ack !== true || msg.protection_locked !== false || msg.pwm !== 0) return false;\n// Existing Gateway sends ACK without temp. If present, require safe numeric temp.\nif (msg.temp !== undefined && !(typeof msg.temp === \"number\" && isFinite(msg.temp) && msg.temp > 0 && msg.temp <= 40)) return false;\nreturn (metadata.ss_protection_requested === true || metadata.ss_protection_requested === \"true\") && metadata.ss_protection_phase === \"WAIT_RESET\" && (metadata.ss_protection_alarm_active === false || metadata.ss_protection_alarm_active === \"false\");\n",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Validate actual ACK plus server-side WAIT_RESET context.",
+          "layoutX": 717,
+          "layoutY": 416
+        }
+      }
+    ],
+    "connections": [
+      {
+        "fromIndex": 0,
+        "toIndex": 1,
+        "type": "True"
+      },
+      {
+        "fromIndex": 0,
+        "toIndex": 12,
+        "type": "False"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 4,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 6,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 6,
+        "type": "Updated"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 2,
+        "toIndex": 3,
+        "type": "True"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 8,
+        "type": "Cleared"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 8,
+        "type": "False"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 4,
+        "toIndex": 5,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 5,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 6,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 11,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 8,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 9,
+        "toIndex": 0,
+        "type": "Post telemetry"
+      },
+      {
+        "fromIndex": 11,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 2,
+        "type": "False"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 14,
+        "type": "True"
+      },
+      {
+        "fromIndex": 13,
+        "toIndex": 7,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 14,
+        "toIndex": 10,
+        "type": "Failure"
+      },
+      {
+        "fromIndex": 14,
+        "toIndex": 15,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 15,
+        "toIndex": 10,
+        "type": "False"
+      },
+      {
+        "fromIndex": 15,
+        "toIndex": 13,
+        "type": "True"
+      }
+    ],
+    "ruleChainConnections": null
+  }
+}
