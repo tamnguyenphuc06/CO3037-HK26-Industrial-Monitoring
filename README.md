@@ -1,5 +1,4 @@
 
-$readme = @'
 # Industrial Equipment Monitoring
 
 **Internet of Things (CO3037) | Semester 261**
